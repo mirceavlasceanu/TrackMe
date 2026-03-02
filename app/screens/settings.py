@@ -1,0 +1,332 @@
+from __future__ import annotations
+
+from PySide6.QtCore import QTime
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QTimeEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.models import PrivacyMode
+from utils.version import APP_VERSION
+
+_PRIVACY_OPTIONS = [
+    ("Full details", PrivacyMode.FULL.value),
+    ("Domain only (safer)", PrivacyMode.DOMAIN_ONLY.value),
+    ("Hashed/anonymized", PrivacyMode.HASHED.value),
+]
+
+_THEME_OPTIONS = [
+    ("System", "system"),
+    ("Light", "light"),
+    ("Dark", "dark"),
+]
+
+
+class SettingsScreen(QWidget):
+    def __init__(self):
+        super().__init__()
+
+        self.poll_input = QSpinBox()
+        self.poll_input.setRange(1, 10)
+        self.poll_input.setSuffix(" s")
+        self.idle_input = QSpinBox()
+        self.idle_input.setRange(30, 3600)
+        self.idle_input.setSuffix(" s")
+        self.away_input = QSpinBox()
+        self.away_input.setRange(60, 7200)
+        self.away_input.setSuffix(" s")
+
+        self.privacy_combo = QComboBox()
+        for label, value in _PRIVACY_OPTIONS:
+            self.privacy_combo.addItem(label, value)
+        self.theme_combo = QComboBox()
+        for label, value in _THEME_OPTIONS:
+            self.theme_combo.addItem(label, value)
+
+        self.capture_title = QCheckBox("Capture window title")
+        self.capture_sheet = QCheckBox("Capture Excel sheet name")
+        self.simulation_mode = QCheckBox("Simulation mode")
+        self.start_with_windows = QCheckBox("Start app with Windows")
+        self.auto_add_rules = QCheckBox("Auto-add new process/domain rules")
+        self.version_label = QLabel(APP_VERSION)
+
+        self.excluded_apps = QPlainTextEdit()
+        self.excluded_apps.setPlaceholderText("One app/process per line, e.g. chrome.exe")
+        self.excluded_domains = QPlainTextEdit()
+        self.excluded_domains.setPlaceholderText("One domain per line, e.g. youtube.com")
+        self.excluded_workbooks = QPlainTextEdit()
+        self.excluded_workbooks.setPlaceholderText("One workbook path prefix per line")
+
+        self.workday_checks = {
+            0: QCheckBox("Mon"),
+            1: QCheckBox("Tue"),
+            2: QCheckBox("Wed"),
+            3: QCheckBox("Thu"),
+            4: QCheckBox("Fri"),
+            5: QCheckBox("Sat"),
+            6: QCheckBox("Sun"),
+        }
+        self.range1_start = QTimeEdit(QTime(9, 0))
+        self.range1_end = QTimeEdit(QTime(12, 0))
+        self.use_second_range = QCheckBox("Use second range")
+        self.range2_start = QTimeEdit(QTime(13, 0))
+        self.range2_end = QTimeEdit(QTime(18, 0))
+
+        self.w_idle = _weight_spin()
+        self.w_switch = _weight_spin()
+        self.w_distract = _weight_spin()
+        self.w_focus = _weight_spin()
+        self.w_work = _weight_spin()
+        self._apply_tooltips()
+
+        self.save_button = QPushButton("Save Settings")
+        self.status = QLabel("-")
+
+        self._content = QWidget()
+        self._content.setMaximumWidth(980)
+        content_layout = QVBoxLayout(self._content)
+        content_layout.addWidget(self._build_tracking_group())
+        content_layout.addWidget(self._build_working_hours_group())
+        content_layout.addWidget(self._build_focus_group())
+        content_layout.addWidget(self._build_exclusions_group())
+
+        actions = QHBoxLayout()
+        actions.addWidget(self.save_button)
+        actions.addWidget(self.status)
+        actions.addStretch(1)
+        content_layout.addLayout(actions)
+        content_layout.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(self._content)
+
+        root = QVBoxLayout(self)
+        root.addWidget(scroll)
+
+        self._apply_responsive_sizes()
+
+    def _build_tracking_group(self) -> QWidget:
+        group = QGroupBox("Tracking")
+        form = QFormLayout(group)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.addRow("Poll interval (seconds)", self.poll_input)
+        form.addRow("Idle threshold (seconds)", self.idle_input)
+        form.addRow("Away threshold (seconds)", self.away_input)
+        form.addRow("Privacy mode", self.privacy_combo)
+        form.addRow("Theme mode", self.theme_combo)
+        form.addRow("App version", self.version_label)
+        form.addRow("", self.capture_title)
+        form.addRow("", self.capture_sheet)
+        form.addRow("", self.simulation_mode)
+        form.addRow("", self.start_with_windows)
+        form.addRow("", self.auto_add_rules)
+        return group
+
+    def _build_working_hours_group(self) -> QWidget:
+        group = QGroupBox("Working Hours")
+        layout = QGridLayout(group)
+
+        day_row = QHBoxLayout()
+        for day in self.workday_checks.values():
+            day_row.addWidget(day)
+        day_row.addStretch(1)
+
+        layout.addWidget(QLabel("Apply to weekdays:"), 0, 0)
+        layout.addLayout(day_row, 0, 1, 1, 3)
+
+        layout.addWidget(QLabel("Range 1 start (HH:mm)"), 1, 0)
+        layout.addWidget(self.range1_start, 1, 1)
+        layout.addWidget(QLabel("Range 1 end (HH:mm)"), 1, 2)
+        layout.addWidget(self.range1_end, 1, 3)
+
+        layout.addWidget(self.use_second_range, 2, 0, 1, 2)
+        layout.addWidget(QLabel("Range 2 start (HH:mm)"), 3, 0)
+        layout.addWidget(self.range2_start, 3, 1)
+        layout.addWidget(QLabel("Range 2 end (HH:mm)"), 3, 2)
+        layout.addWidget(self.range2_end, 3, 3)
+        return group
+
+    def _build_focus_group(self) -> QWidget:
+        group = QGroupBox("Focus Score Weights")
+        form = QFormLayout(group)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.addRow("Max idle penalty (points)", self.w_idle)
+        form.addRow("Max switching penalty (points)", self.w_switch)
+        form.addRow("Max distraction penalty (points)", self.w_distract)
+        form.addRow("Max focus-block bonus (points)", self.w_focus)
+        form.addRow("Max work/learning bonus (points)", self.w_work)
+        return group
+
+    def _build_exclusions_group(self) -> QWidget:
+        group = QGroupBox("Exclusions")
+        form = QFormLayout(group)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.addRow("Excluded apps/processes", self.excluded_apps)
+        form.addRow("Excluded domains", self.excluded_domains)
+        form.addRow("Excluded workbook paths", self.excluded_workbooks)
+        return group
+
+    def set_settings(self, s: dict) -> None:
+        self.poll_input.setValue(int(s.get("poll_interval_seconds", 2)))
+        self.idle_input.setValue(int(s.get("idle_threshold_seconds", 120)))
+        self.away_input.setValue(int(s.get("away_threshold_seconds", 600)))
+
+        mode = s.get("privacy_mode", PrivacyMode.DOMAIN_ONLY.value)
+        idx = max(0, self.privacy_combo.findData(mode))
+        self.privacy_combo.setCurrentIndex(idx)
+        theme_mode = s.get("theme_mode", "system")
+        theme_idx = max(0, self.theme_combo.findData(theme_mode))
+        self.theme_combo.setCurrentIndex(theme_idx)
+
+        self.capture_title.setChecked(bool(s.get("capture_window_title", True)))
+        self.capture_sheet.setChecked(bool(s.get("capture_excel_sheet", False)))
+        self.simulation_mode.setChecked(bool(s.get("simulation_mode", False)))
+        self.start_with_windows.setChecked(bool(s.get("start_with_windows", False)))
+        self.auto_add_rules.setChecked(bool(s.get("auto_add_rule_candidates", True)))
+
+        self.excluded_apps.setPlainText("\n".join(s.get("excluded_apps", [])))
+        self.excluded_domains.setPlainText("\n".join(s.get("excluded_domains", [])))
+        self.excluded_workbooks.setPlainText("\n".join(s.get("excluded_workbook_paths", [])))
+
+        for d in self.workday_checks.values():
+            d.setChecked(False)
+        working = s.get("working_hours", {}) or {}
+        for k in working.keys():
+            day = int(k)
+            if day in self.workday_checks:
+                self.workday_checks[day].setChecked(True)
+
+        first_day_ranges = []
+        for day in [0, 1, 2, 3, 4, 5, 6]:
+            arr = working.get(str(day), [])
+            if arr:
+                first_day_ranges = arr
+                break
+        if first_day_ranges:
+            self.range1_start.setTime(_parse_time(first_day_ranges[0].get("start", "09:00")))
+            self.range1_end.setTime(_parse_time(first_day_ranges[0].get("end", "12:00")))
+            if len(first_day_ranges) > 1:
+                self.use_second_range.setChecked(True)
+                self.range2_start.setTime(_parse_time(first_day_ranges[1].get("start", "13:00")))
+                self.range2_end.setTime(_parse_time(first_day_ranges[1].get("end", "18:00")))
+            else:
+                self.use_second_range.setChecked(False)
+
+        fw = s.get("focus_weights", {}) or {}
+        self.w_idle.setValue(float(fw.get("idle_penalty_max", 30)))
+        self.w_switch.setValue(float(fw.get("switching_penalty_max", 20)))
+        self.w_distract.setValue(float(fw.get("distraction_penalty_max", 20)))
+        self.w_focus.setValue(float(fw.get("focus_block_bonus_max", 15)))
+        self.w_work.setValue(float(fw.get("work_learning_bonus_max", 15)))
+
+    def read_settings(self) -> dict:
+        selected_days = [day for day, cb in self.workday_checks.items() if cb.isChecked()]
+        ranges = [
+            {
+                "start": self.range1_start.time().toString("HH:mm"),
+                "end": self.range1_end.time().toString("HH:mm"),
+            }
+        ]
+        if self.use_second_range.isChecked():
+            ranges.append(
+                {
+                    "start": self.range2_start.time().toString("HH:mm"),
+                    "end": self.range2_end.time().toString("HH:mm"),
+                }
+            )
+
+        working_hours = {str(day): list(ranges) for day in selected_days}
+
+        return {
+            "poll_interval_seconds": int(self.poll_input.value()),
+            "idle_threshold_seconds": int(self.idle_input.value()),
+            "away_threshold_seconds": int(self.away_input.value()),
+            "privacy_mode": self.privacy_combo.currentData(),
+            "theme_mode": self.theme_combo.currentData(),
+            "capture_window_title": self.capture_title.isChecked(),
+            "capture_excel_sheet": self.capture_sheet.isChecked(),
+            "simulation_mode": self.simulation_mode.isChecked(),
+            "start_with_windows": self.start_with_windows.isChecked(),
+            "auto_add_rule_candidates": self.auto_add_rules.isChecked(),
+            "excluded_apps": _lines(self.excluded_apps.toPlainText()),
+            "excluded_domains": _lines(self.excluded_domains.toPlainText()),
+            "excluded_workbook_paths": _lines(self.excluded_workbooks.toPlainText()),
+            "working_hours": working_hours,
+            "focus_weights": {
+                "idle_penalty_max": float(self.w_idle.value()),
+                "switching_penalty_max": float(self.w_switch.value()),
+                "distraction_penalty_max": float(self.w_distract.value()),
+                "focus_block_bonus_max": float(self.w_focus.value()),
+                "work_learning_bonus_max": float(self.w_work.value()),
+            },
+        }
+
+    def _apply_tooltips(self) -> None:
+        self.poll_input.setToolTip("How often the tracker checks the active window. Lower values are more precise.")
+        self.idle_input.setToolTip("User is marked Idle after this many seconds without keyboard/mouse input.")
+        self.away_input.setToolTip("User is marked Away after this many seconds without keyboard/mouse input.")
+        self.privacy_combo.setToolTip("Controls how much page/title detail is saved to local DB.")
+        self.theme_combo.setToolTip("Choose application appearance: follow OS, force light, or force dark.")
+        self.capture_title.setToolTip("When enabled, stores active window title (subject to privacy mode).")
+        self.capture_sheet.setToolTip("When enabled, stores active Excel sheet name when available.")
+        self.simulation_mode.setToolTip("Generates synthetic events for testing without real Windows API capture.")
+        self.start_with_windows.setToolTip("If enabled, TrackMe launches automatically when you sign in to Windows.")
+        self.auto_add_rules.setToolTip("Automatically creates new process/domain rules when unseen entities are tracked.")
+        self.excluded_apps.setToolTip("One app/process per line. Matching events are ignored.")
+        self.excluded_domains.setToolTip("One domain per line. Matching browser events are ignored.")
+        self.excluded_workbooks.setToolTip("One workbook path prefix per line. Matching Excel events are ignored.")
+        self.range1_start.setToolTip("Primary working-hours start time.")
+        self.range1_end.setToolTip("Primary working-hours end time.")
+        self.use_second_range.setToolTip("Enable a second working-hours interval, e.g. after lunch.")
+        self.range2_start.setToolTip("Secondary working-hours start time.")
+        self.range2_end.setToolTip("Secondary working-hours end time.")
+        self.w_idle.setToolTip("Maximum focus-score penalty contribution from idle ratio.")
+        self.w_switch.setToolTip("Maximum focus-score penalty contribution from context switching.")
+        self.w_distract.setToolTip("Maximum focus-score penalty contribution from distraction during working hours.")
+        self.w_focus.setToolTip("Maximum focus-score bonus from sustained focus blocks.")
+        self.w_work.setToolTip("Maximum focus-score bonus from Work/Learning ratio.")
+
+    def _apply_responsive_sizes(self) -> None:
+        for widget in [self.poll_input, self.idle_input, self.away_input, self.w_idle, self.w_switch, self.w_distract, self.w_focus, self.w_work]:
+            widget.setMaximumWidth(220)
+            widget.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.UpDownArrows)
+        for widget in [self.privacy_combo, self.theme_combo, self.range1_start, self.range1_end, self.range2_start, self.range2_end]:
+            widget.setMaximumWidth(280)
+        for widget in [self.excluded_apps, self.excluded_domains, self.excluded_workbooks]:
+            widget.setMaximumHeight(56)
+
+
+def _weight_spin() -> QDoubleSpinBox:
+    s = QDoubleSpinBox()
+    s.setRange(0.0, 50.0)
+    s.setDecimals(1)
+    s.setSingleStep(1.0)
+    s.setSuffix(" pts")
+    return s
+
+
+def _lines(text: str) -> list[str]:
+    return [x.strip() for x in text.splitlines() if x.strip()]
+
+
+def _parse_time(value: str) -> QTime:
+    t = QTime.fromString(value, "HH:mm")
+    if not t.isValid():
+        return QTime(9, 0)
+    return t
