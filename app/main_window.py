@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QTimer
-from PySide6.QtGui import QColor, QAction
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -18,21 +18,25 @@ from PySide6.QtWidgets import (
     QTabWidget,
 )
 
+from app.screens.advanced import AdvancedScreen
 from app.screens.dashboard import DashboardScreen
 from app.screens.export import ExportScreen
 from app.screens.focus import FocusScreen
 from app.screens.insights import InsightsScreen
-from app.screens.reset import ResetScreen
 from app.screens.rules import RulesScreen
 from app.screens.settings import SettingsScreen
+from app.screens.setup_wizard import SetupWizard
 from app.screens.timeline import TimelineScreen
 from core.models import Rule
 from core.rules import RuleEngine
-from services.settings_service import SettingsService
+from services.history_import_worker import BrowserHistoryImportWorker
+from services.history_importer import BrowserHistoryImporter
+from services.settings_service import SETUP_VERSION, SettingsService
 from services.tracking_worker import TrackingWorker
 from storage.repository import Repository
 from utils.startup import apply_startup_setting, is_startup_enabled
 from utils.version import APP_VERSION
+from utils.paths import app_icon_ico_path, app_icon_png_path
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +50,8 @@ class MainWindow(QMainWindow):
 
         self.rule_engine = RuleEngine(self.repo.list_rules())
         self.worker: TrackingWorker | None = None
+        self.history_worker: BrowserHistoryImportWorker | None = None
+        self._setup_prompted_once = False
         self._quitting = False
         self._shutdown_prepared = False
         self.tray_icon: QSystemTrayIcon | None = None
@@ -60,7 +66,8 @@ class MainWindow(QMainWindow):
         self.rules = RulesScreen()
         self.settings_ui = SettingsScreen()
         self.export_ui = ExportScreen()
-        self.reset_ui = ResetScreen()
+        self.advanced = AdvancedScreen()
+        self.history_importer = BrowserHistoryImporter(repo)
 
         self.statistics_tabs.addTab(self.timeline, "Timeline")
         self.statistics_tabs.addTab(self.insights, "Insights")
@@ -69,8 +76,7 @@ class MainWindow(QMainWindow):
         self.settings_tabs.addTab(self.settings_ui, "General")
         self.settings_tabs.addTab(self.rules, "Rules & Categories")
         self.settings_tabs.addTab(self.export_ui, "Export")
-        self.settings_tabs.addTab(self.reset_ui, "Reset")
-        self.settings_tabs.tabBar().setTabTextColor(3, QColor("#d9534f"))
+        self.settings_tabs.addTab(self.advanced, "Advanced")
 
         self.tabs.addTab(self.dashboard, "Dashboard")
         self.tabs.addTab(self.statistics_tabs, "Statistics")
@@ -78,6 +84,9 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(f"TrackMe v{APP_VERSION}")
         self.setMinimumSize(1000, 700)
+        self._app_icon = self._load_app_icon()
+        if not self._app_icon.isNull():
+            self.setWindowIcon(self._app_icon)
         self.setCentralWidget(self.tabs)
         self.setStatusBar(QStatusBar())
 
@@ -91,7 +100,6 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.start_tracking)
 
     def _load_initial(self) -> None:
-        # Sync setting state with actual Windows startup registration.
         self.settings["start_with_windows"] = is_startup_enabled()
         self.settings_ui.set_settings(self.settings)
         self.rules.set_rules(self.repo.list_rules())
@@ -112,21 +120,34 @@ class MainWindow(QMainWindow):
 
         self.rules.btn_delete.clicked.connect(self.delete_selected_rules)
         self.rules.btn_save.clicked.connect(self.save_rules)
+        self.rules.btn_approve_selected.clicked.connect(self.approve_selected_candidates)
+        self.rules.btn_approve_all.clicked.connect(self.approve_all_candidates)
         self.rules.bind_io(lambda: self.rules.read_rules(), self._set_rules)
 
         self.settings_ui.save_button.clicked.connect(self.save_settings)
+        self.settings_ui.run_setup_requested.connect(self.run_setup_wizard_from_settings)
         self.insights.refresh_requested.connect(self.refresh_insights)
         self.focus.refresh_requested.connect(self.refresh_focus)
 
         self.export_ui.csv_button.clicked.connect(self.export_csv)
         self.export_ui.json_button.clicked.connect(self.export_json)
-        self.reset_ui.delete_day_requested.connect(self.delete_day_entries)
-        self.reset_ui.delete_all_requested.connect(self.delete_all_entries)
+        self.advanced.data.import_domains_button.clicked.connect(self.import_browser_domains)
+        self.advanced.reset.delete_day_requested.connect(self.delete_day_entries)
+        self.advanced.reset.delete_all_requested.connect(self.delete_all_entries)
+
+    def _load_app_icon(self) -> QIcon:
+        for p in [app_icon_ico_path(), app_icon_png_path()]:
+            if p.exists():
+                return QIcon(str(p))
+        return QIcon()
 
     def _set_rules(self, rules: list[Rule]) -> None:
         self.rules.set_rules(rules)
 
     def start_tracking(self) -> None:
+        if self.worker and self.worker.isRunning():
+            return
+        self._ensure_setup_completed()
         if self.worker and self.worker.isRunning():
             return
         self.rule_engine.set_rules(self.repo.list_rules())
@@ -135,8 +156,31 @@ class MainWindow(QMainWindow):
         self.worker.summary_updated.connect(self._on_summary)
         self.worker.reminder.connect(self._on_reminder)
         self.worker.status.connect(self._on_status)
+        self.worker.rule_candidate.connect(self.rules.add_candidate)
+        self.dashboard.update_collector_status(self.worker.collector_status())
         self.worker.start()
         self.dashboard.set_running(True)
+
+    def _ensure_setup_completed(self) -> None:
+        if self._setup_prompted_once:
+            return
+        completed = bool(self.settings.get("first_run_setup_completed", False))
+        setup_version = int(self.settings.get("setup_version", 0))
+        if completed and setup_version >= SETUP_VERSION:
+            return
+        self._setup_prompted_once = True
+        wizard = SetupWizard(self.settings)
+        if wizard.exec():
+            next_settings = wizard.result_settings()
+            apply_startup_setting(bool(next_settings.get("start_with_windows", False)))
+            self.settings_service.save(next_settings)
+            self.settings = self.settings_service.load()
+            self.settings["start_with_windows"] = is_startup_enabled()
+            self.settings_ui.set_settings(self.settings)
+            self._apply_theme()
+            self.statusBar().showMessage("Setup completed.", 4000)
+        else:
+            self.statusBar().showMessage("Setup skipped. You can run it later from Settings.", 6000)
 
     def stop_tracking(self) -> None:
         if not self.worker:
@@ -159,6 +203,23 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.settings_ui.status.setText("Failed")
             QMessageBox.warning(self, "Settings error", str(exc))
+
+    def run_setup_wizard_from_settings(self) -> None:
+        was_running = self.worker is not None and self.worker.isRunning()
+        if was_running:
+            self.stop_tracking()
+        wizard = SetupWizard(self.settings)
+        if wizard.exec():
+            next_settings = wizard.result_settings()
+            apply_startup_setting(bool(next_settings.get("start_with_windows", False)))
+            self.settings_service.save(next_settings)
+            self.settings = self.settings_service.load()
+            self.settings["start_with_windows"] = is_startup_enabled()
+            self.settings_ui.set_settings(self.settings)
+            self._apply_theme()
+            self.statusBar().showMessage("Setup updated.", 4000)
+        if was_running:
+            self.start_tracking()
 
     def delete_selected_rules(self) -> None:
         deleted_ids = self.rules.delete_selected()
@@ -184,6 +245,53 @@ class MainWindow(QMainWindow):
         self.rule_engine.set_rules(latest_rules)
         changed = self.repo.recategorize_intervals(self.rule_engine, only_unknown=False)
         self.statusBar().showMessage(f"Rules saved. Updated {changed} historical intervals.", 5000)
+        self.refresh_timeline()
+        self.refresh_summary()
+
+    def approve_selected_candidates(self) -> None:
+        candidates = self.rules.take_selected_candidates()
+        if not candidates:
+            return
+        self._persist_rule_candidates(candidates)
+
+    def approve_all_candidates(self) -> None:
+        candidates = self.rules.take_all_candidates()
+        if not candidates:
+            return
+        self._persist_rule_candidates(candidates)
+
+    def _persist_rule_candidates(self, candidates: list[dict]) -> None:
+        existing = self.repo.list_rules()
+        seen = {(r.field, r.match_type, (r.pattern or "").lower()) for r in existing}
+        next_priority = max((r.priority for r in existing), default=-1) + 1
+        added = 0
+        for c in candidates:
+            key = (c.get("field", ""), c.get("match_type", "equals"), (c.get("pattern", "") or "").lower())
+            if key in seen:
+                continue
+            self.repo.upsert_rule(
+                Rule(
+                    id=None,
+                    enabled=True,
+                    priority=next_priority,
+                    field=c["field"],
+                    pattern=c["pattern"],
+                    category=c.get("category", "Unknown"),
+                    match_type=c.get("match_type", "equals"),
+                )
+            )
+            seen.add(key)
+            next_priority += 1
+            added += 1
+
+        latest_rules = self.repo.list_rules()
+        self.rules.set_rules(latest_rules)
+        self.rule_engine.set_rules(latest_rules)
+        changed = self.repo.recategorize_intervals(self.rule_engine, only_unknown=True)
+        self.statusBar().showMessage(
+            f"Approved {added} candidate rules. Recategorized {changed} unknown intervals.",
+            6000,
+        )
         self.refresh_timeline()
         self.refresh_summary()
 
@@ -213,7 +321,8 @@ class MainWindow(QMainWindow):
         )
 
     def refresh_focus(self) -> None:
-        rows = self.repo.list_intervals()
+        start, end = self.focus.selected_range()
+        rows = self.repo.list_intervals(start_day=start, end_day=end)
         self.focus.set_data(
             rows,
             self.settings.get("working_hours", {}),
@@ -222,7 +331,6 @@ class MainWindow(QMainWindow):
 
     def _on_summary(self, summary: dict) -> None:
         self.dashboard.update_summary(summary)
-        # Statistics are refreshed only on-demand via their own controls.
 
     def _on_reminder(self, text: str) -> None:
         self.statusBar().showMessage(text, 8000)
@@ -279,6 +387,50 @@ class MainWindow(QMainWindow):
         self.refresh_timeline()
         self.refresh_summary()
 
+    def import_browser_domains(self) -> None:
+        if self.history_worker and self.history_worker.isRunning():
+            self.advanced.data.status.setText("Import already running...")
+            return
+
+        selected = self.advanced.data.selected_browsers()
+        if not any(selected.values()):
+            self.advanced.data.status.setText("Select at least one browser.")
+            return
+
+        self.advanced.data.set_busy(True)
+        self.advanced.data.status.setText("Starting import...")
+        self.history_worker = BrowserHistoryImportWorker(
+            importer=self.history_importer,
+            include_chrome=selected["chrome"],
+            include_edge=selected["edge"],
+            include_firefox=selected["firefox"],
+        )
+        self.history_worker.progress.connect(self._on_history_import_progress)
+        self.history_worker.completed.connect(self._on_history_import_completed)
+        self.history_worker.failed.connect(self._on_history_import_failed)
+        self.history_worker.start()
+
+    def _on_history_import_progress(self, message: str) -> None:
+        self.advanced.data.status.setText(message)
+
+    def _on_history_import_completed(self, result) -> None:
+        latest_rules = self.repo.list_rules()
+        self.rules.set_rules(latest_rules)
+        self.rule_engine.set_rules(latest_rules)
+        changed = self.repo.recategorize_intervals(self.rule_engine, only_unknown=True)
+        self.advanced.data.status.setText(
+            f"Domains {result.domains_discovered} | Added {result.rules_added} | "
+            f"Updated {result.rules_updated} | Recategorized {changed}"
+        )
+        self.advanced.data.set_busy(False)
+        self.statusBar().showMessage("Browser history import completed.", 5000)
+        self.refresh_timeline()
+        self.refresh_summary()
+
+    def _on_history_import_failed(self, error: str) -> None:
+        self.advanced.data.status.setText(f"Import failed: {error}")
+        self.advanced.data.set_busy(False)
+
     def _apply_theme(self) -> None:
         mode = self.settings.get("theme_mode", "system")
         app = QApplication.instance()
@@ -307,9 +459,10 @@ class MainWindow(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray_icon = QSystemTrayIcon(self)
-        icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        icon = self._app_icon if not self._app_icon.isNull() else self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
         self.tray_icon.setIcon(icon)
-        self.setWindowIcon(icon)
+        if self.windowIcon().isNull():
+            self.setWindowIcon(icon)
         self.tray_icon.setToolTip("TrackMe")
 
         menu = QMenu(self)
@@ -341,6 +494,8 @@ class MainWindow(QMainWindow):
             if self.worker and self.worker.isRunning():
                 self.worker.stop_tracking()
                 self.worker.wait(4000)
+            if self.history_worker and self.history_worker.isRunning():
+                self.history_worker.wait(4000)
             self.repo.save_daily_summary_cache(datetime.now().date())
         except Exception as exc:
             logger.exception("Shutdown prepare failed: %s", exc)
@@ -368,7 +523,6 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def nativeEvent(self, eventType, message):  # noqa: N802
-        # Windows shutdown/logoff.
         if eventType == b"windows_generic_MSG":
             msg = message.__int__()
             import ctypes

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.time_breakdown import work_overtime_stats
-from core.working_hours import parse_working_hours
+from core.working_hours import is_within_working_hours, parse_working_hours
 from utils.time_format import format_hms
 
 
@@ -127,8 +127,6 @@ class TimelineScreen(QWidget):
 
             if not row.get("is_idle"):
                 start = datetime.fromisoformat(row["start_time"])
-                from core.working_hours import is_within_working_hours
-
                 if is_within_working_hours(start, working_cfg):
                     item["working_seconds"] += secs
                 else:

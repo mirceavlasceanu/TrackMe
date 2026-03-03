@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, datetime
 
 from PySide6.QtCore import QThread, Signal
 
@@ -15,7 +17,7 @@ from collectors.rdp_detector import RemoteDesktopDetector
 from collectors.teams_collector import TeamsCollector
 from core.focus import bounded_weights, calculate_focus_score
 from core.interval_aggregator import IntervalAggregator, Snapshot
-from core.models import ActivityContext, PrivacyMode, Rule
+from core.models import ActivityContext, IntervalRecord, PrivacyMode
 from core.rules import RuleEngine
 from core.simulation import SimulationContextGenerator
 from core.working_hours import is_within_working_hours, parse_working_hours
@@ -26,11 +28,80 @@ from storage.repository import Repository
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class _LiveDaySummary:
+    total_active_seconds: float = 0.0
+    total_idle_seconds: float = 0.0
+    remote_desktop_seconds: float = 0.0
+    lock_screen_seconds: float = 0.0
+    top_apps: defaultdict[str, float] = field(default_factory=lambda: defaultdict(float))
+    top_domains: defaultdict[str, float] = field(default_factory=lambda: defaultdict(float))
+    excel_breakdown: defaultdict[str, float] = field(default_factory=lambda: defaultdict(float))
+    category_breakdown: defaultdict[str, float] = field(default_factory=lambda: defaultdict(float))
+    context_switches: int = 0
+    _prev_sig: tuple | None = None
+    timeline: list[dict] = field(default_factory=list)
+
+    def add_interval(self, row: dict) -> None:
+        start = datetime.fromisoformat(row["start_time"])
+        end = datetime.fromisoformat(row["end_time"])
+        secs = max(0.0, (end - start).total_seconds())
+        if secs <= 0:
+            return
+
+        if row["is_idle"]:
+            self.total_idle_seconds += secs
+        else:
+            self.total_active_seconds += secs
+        self.top_apps[row["app_name"]] += secs
+        if row.get("domain"):
+            self.top_domains[row["domain"]] += secs
+        if row.get("excel_workbook_path"):
+            self.excel_breakdown[row["excel_workbook_path"]] += secs
+        self.category_breakdown[row["category"]] += secs
+        if row["is_remote_desktop"]:
+            self.remote_desktop_seconds += secs
+        if (row.get("app_name") or "").lower() == "lock screen":
+            self.lock_screen_seconds += secs
+
+        sig = (
+            row.get("process_name"),
+            row.get("window_title"),
+            row.get("domain"),
+            row.get("excel_workbook_path"),
+            bool(row.get("is_idle")),
+        )
+        if self._prev_sig is not None and sig != self._prev_sig:
+            self.context_switches += 1
+        self._prev_sig = sig
+        self.timeline.append(row)
+
+    def to_summary(self, day: date) -> dict:
+        return {
+            "day": day.isoformat(),
+            "start_day": day.isoformat(),
+            "end_day": day.isoformat(),
+            "total_active_seconds": self.total_active_seconds,
+            "total_idle_seconds": self.total_idle_seconds,
+            "top_apps": _top_n(self.top_apps),
+            "top_domains": _top_n(self.top_domains),
+            "excel_breakdown": _top_n(self.excel_breakdown),
+            "category_breakdown": _top_n(self.category_breakdown),
+            "remote_desktop_seconds": self.remote_desktop_seconds,
+            "lock_screen_seconds": self.lock_screen_seconds,
+            "context_switches": self.context_switches,
+            "timeline": list(self.timeline),
+            "activity_rollups": [],
+            "teams_breakdown": [],
+        }
+
+
 class TrackingWorker(QThread):
     activity_changed = Signal(dict)
     summary_updated = Signal(dict)
     reminder = Signal(str)
     status = Signal(str)
+    rule_candidate = Signal(dict)
 
     def __init__(self, repo: Repository, settings: dict, rule_engine: RuleEngine):
         super().__init__()
@@ -48,7 +119,9 @@ class TrackingWorker(QThread):
         self.lock_screen = LockScreenDetector()
         self.rdp = RemoteDesktopDetector()
         self.teams = TeamsCollector()
-        self.browser = BrowserCollector([UIAutomationUrlProvider(), TitleHeuristicUrlProvider()])
+        self._uia_provider = UIAutomationUrlProvider()
+        self._title_provider = TitleHeuristicUrlProvider()
+        self.browser = BrowserCollector([self._uia_provider, self._title_provider])
         self.sim = SimulationContextGenerator()
         self.aggregator = IntervalAggregator(rule_engine)
         self._last_summary_emit = 0.0
@@ -57,7 +130,19 @@ class TrackingWorker(QThread):
         self._known_rule_candidates = {
             (r.field, (r.pattern or "").lower()) for r in existing_rules if r.field in {"process", "domain"}
         }
-        self._next_rule_priority = max((r.priority for r in existing_rules), default=-1) + 1
+        self._pending_rule_candidates: set[tuple[str, str]] = set()
+        self._live_day = datetime.now().date()
+        self._live_summary = _LiveDaySummary()
+        self._refresh_exclusion_sets()
+
+    def collector_status(self) -> dict:
+        return {
+            "excel_com": self.excel._com is not None,
+            "uia_url_provider": getattr(self._uia_provider, "_uia", None) is not None,
+            "title_url_fallback": True,
+            "teams_context": True,
+            "simulation_mode": bool(self.settings.get("simulation_mode")),
+        }
 
     def stop_tracking(self) -> None:
         self._running = False
@@ -67,12 +152,19 @@ class TrackingWorker(QThread):
         poll = self.settings["poll_interval_seconds"]
         self.status.emit("running")
         self.aggregator.start(datetime.now().astimezone())
+        self._seed_live_summary(self._live_day)
 
         while self._running:
             try:
+                current_day = datetime.now().date()
+                if current_day != self._live_day:
+                    self._live_day = current_day
+                    self._seed_live_summary(current_day)
+
                 snapshot = self._build_snapshot()
                 new_intervals = self.aggregator.process(snapshot)
                 self.repo.insert_intervals(new_intervals)
+                self._ingest_intervals(new_intervals)
                 self._emit_live(snapshot)
                 now_ts = time.time()
                 if now_ts - self._last_summary_emit >= self._summary_emit_interval_seconds:
@@ -84,7 +176,19 @@ class TrackingWorker(QThread):
 
         tail = self.aggregator.stop(datetime.now().astimezone())
         self.repo.insert_intervals(tail)
+        self._ingest_intervals(tail)
         self.status.emit("stopped")
+
+    def _seed_live_summary(self, day: date) -> None:
+        self._live_summary = _LiveDaySummary()
+        for row in self.repo.list_intervals_for_day(day):
+            self._live_summary.add_interval(row)
+
+    def _ingest_intervals(self, intervals: list[IntervalRecord]) -> None:
+        for interval in intervals:
+            if interval.start_time.date() != self._live_day:
+                continue
+            self._live_summary.add_interval(_interval_to_row(interval))
 
     def _build_snapshot(self) -> Snapshot:
         now = datetime.now().astimezone()
@@ -102,7 +206,6 @@ class TrackingWorker(QThread):
                 app_name="Lock Screen",
                 window_title="Locked",
             )
-            # Lock screen should not be counted as productive app usage.
             return Snapshot(context=ctx, is_idle=True, privacy_mode=privacy_mode)
 
         win = self.active_window.collect()
@@ -169,13 +272,20 @@ class TrackingWorker(QThread):
 
         return Snapshot(context=ctx, is_idle=idle_state.is_idle, privacy_mode=privacy_mode)
 
+    def _refresh_exclusion_sets(self) -> None:
+        self._excluded_apps = {a.strip().lower() for a in self.settings.get("excluded_apps", []) if a.strip()}
+        self._excluded_domains = {d.strip().lower() for d in self.settings.get("excluded_domains", []) if d.strip()}
+        self._excluded_workbook_prefixes = [
+            p.strip().lower() for p in self.settings.get("excluded_workbook_paths", []) if p.strip()
+        ]
+
     def _is_excluded(self, ctx: ActivityContext) -> bool:
-        if ctx.process_name.lower() in [a.lower() for a in self.settings.get("excluded_apps", [])]:
+        if ctx.process_name.lower() in self._excluded_apps:
             return True
-        if (ctx.domain or "").lower() in [d.lower() for d in self.settings.get("excluded_domains", [])]:
+        if (ctx.domain or "").lower() in self._excluded_domains:
             return True
         wb = (ctx.excel_workbook_path or "").lower()
-        return any(wb.startswith(p.lower()) for p in self.settings.get("excluded_workbook_paths", []))
+        return any(wb.startswith(p) for p in self._excluded_workbook_prefixes)
 
     def _emit_live(self, snapshot: Snapshot) -> None:
         category, _ = self.rule_engine.categorize(snapshot.context)
@@ -209,30 +319,23 @@ class TrackingWorker(QThread):
         if dom and "@" not in dom:
             candidates.append(("domain", dom))
 
-        inserted_any = False
         for field, pattern in candidates:
             key = (field, pattern)
-            if key in self._known_rule_candidates:
+            if key in self._known_rule_candidates or key in self._pending_rule_candidates:
                 continue
-            rule = Rule(
-                id=None,
-                enabled=True,
-                priority=self._next_rule_priority,
-                field=field,
-                pattern=pattern,
-                category=category if category != "Unknown" else "Unknown",
-                match_type="equals",
+            self._pending_rule_candidates.add(key)
+            self.rule_candidate.emit(
+                {
+                    "field": field,
+                    "pattern": pattern,
+                    "category": category if category != "Unknown" else "Unknown",
+                    "match_type": "equals",
+                }
             )
-            self.repo.upsert_rule(rule)
-            self._known_rule_candidates.add(key)
-            self._next_rule_priority += 1
-            inserted_any = True
-        if inserted_any:
-            self.rule_engine.set_rules(self.repo.list_rules())
 
     def _emit_summary(self) -> None:
-        day = datetime.now().date()
-        summary = self.repo.daily_summary(day)
+        day = self._live_day
+        summary = self._live_summary.to_summary(day)
 
         focus_blocks = 0
         for row in summary["timeline"]:
@@ -277,3 +380,29 @@ class TrackingWorker(QThread):
             "notes": breakdown.notes,
         }
         self.summary_updated.emit(summary)
+
+
+def _interval_to_row(i: IntervalRecord) -> dict:
+    return {
+        "start_time": i.start_time.isoformat(),
+        "end_time": i.end_time.isoformat(),
+        "is_idle": 1 if i.is_idle else 0,
+        "app_name": i.app_name,
+        "process_name": i.process_name,
+        "exe_path": i.exe_path,
+        "window_title": i.window_title,
+        "excel_workbook_path": i.excel_workbook_path,
+        "browser_name": i.browser_name,
+        "url": i.url,
+        "domain": i.domain,
+        "teams_context_type": i.teams_context_type,
+        "teams_context_name": i.teams_context_name,
+        "is_remote_desktop": 1 if i.is_remote_desktop else 0,
+        "rdp_confidence": i.rdp_confidence,
+        "category": i.category,
+        "category_source": i.category_source,
+    }
+
+
+def _top_n(source: defaultdict[str, float], n: int = 10) -> list[dict]:
+    return [{"name": k, "seconds": v} for k, v in sorted(source.items(), key=lambda x: x[1], reverse=True)[:n]]

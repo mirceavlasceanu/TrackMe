@@ -78,6 +78,7 @@ class Repository:
         workbooks: defaultdict[str, float] = defaultdict(float)
         categories: defaultdict[str, float] = defaultdict(float)
         rdp_seconds = 0.0
+        lock_screen_seconds = 0.0
         switches = 0
         prev_sig = None
 
@@ -97,6 +98,8 @@ class Repository:
             categories[row["category"]] += secs
             if row["is_remote_desktop"]:
                 rdp_seconds += secs
+            if (row.get("app_name") or "").lower() == "lock screen":
+                lock_screen_seconds += secs
 
             sig = (
                 row["process_name"],
@@ -120,6 +123,7 @@ class Repository:
             "excel_breakdown": _top_n(workbooks),
             "category_breakdown": _top_n(categories),
             "remote_desktop_seconds": rdp_seconds,
+            "lock_screen_seconds": lock_screen_seconds,
             "context_switches": switches,
             "timeline": intervals,
             "activity_rollups": self._build_activity_rollups(intervals),

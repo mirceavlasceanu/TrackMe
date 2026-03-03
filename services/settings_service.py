@@ -5,6 +5,8 @@ from copy import deepcopy
 from core.models import PrivacyMode
 from storage.repository import Repository
 
+SETUP_VERSION = 1
+
 
 DEFAULT_SETTINGS = {
     "poll_interval_seconds": 2,
@@ -34,6 +36,8 @@ DEFAULT_SETTINGS = {
     "theme_mode": "system",
     "start_with_windows": False,
     "auto_add_rule_candidates": True,
+    "first_run_setup_completed": False,
+    "setup_version": 0,
 }
 
 

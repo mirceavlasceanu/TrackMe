@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from datetime import date
+
+from PySide6.QtCore import QDate, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDateEdit,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -27,6 +30,15 @@ class FocusScreen(QWidget):
         self.focus_weights: dict = {}
         self.selected_day: str | None = None
 
+        self.mode = QComboBox()
+        self.mode.addItems(["Single day", "Date interval", "Last 30 days", "Last 90 days"])
+        self.day_picker = QDateEdit(QDate.currentDate())
+        self.day_picker.setCalendarPopup(True)
+        self.from_picker = QDateEdit(QDate.currentDate().addDays(-7))
+        self.from_picker.setCalendarPopup(True)
+        self.to_picker = QDateEdit(QDate.currentDate())
+        self.to_picker.setCalendarPopup(True)
+
         self.sort_combo = QComboBox()
         self.sort_combo.addItems(["Highest score first", "Lowest score first"])
         self.refresh_button = QPushButton("Refresh")
@@ -39,6 +51,17 @@ class FocusScreen(QWidget):
         self.hour_table = QTableWidget(0, 6)
         self.hour_table.setHorizontalHeaderLabels(["Hour", "Score", "Idle Pen", "Switch Pen", "Distract Pen", "Bonus"])
         self.hour_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+
+        range_row = QHBoxLayout()
+        range_row.addWidget(QLabel("Range"))
+        range_row.addWidget(self.mode)
+        range_row.addWidget(QLabel("Day"))
+        range_row.addWidget(self.day_picker)
+        range_row.addWidget(QLabel("From"))
+        range_row.addWidget(self.from_picker)
+        range_row.addWidget(QLabel("To"))
+        range_row.addWidget(self.to_picker)
+        range_row.addStretch(1)
 
         top = QHBoxLayout()
         top.addWidget(QLabel("Sort"))
@@ -59,12 +82,33 @@ class FocusScreen(QWidget):
         split.addLayout(right, stretch=1)
 
         root = QVBoxLayout(self)
+        root.addLayout(range_row)
         root.addLayout(top)
         root.addLayout(split, stretch=1)
 
         self.sort_combo.currentTextChanged.connect(self._render_days)
+        self.mode.currentTextChanged.connect(self._on_mode_changed)
         self.refresh_button.clicked.connect(self.refresh_requested.emit)
         self.day_table.itemSelectionChanged.connect(self._on_day_selected)
+        self._on_mode_changed(self.mode.currentText())
+
+    def selected_range(self) -> tuple[date, date]:
+        mode = self.mode.currentText()
+        if mode == "Single day":
+            d = self.day_picker.date()
+            day = date(d.year(), d.month(), d.day())
+            return day, day
+        if mode == "Date interval":
+            start = _qdate_to_date(self.from_picker.date())
+            end = _qdate_to_date(self.to_picker.date())
+            if end < start:
+                start, end = end, start
+            return start, end
+
+        end = _qdate_to_date(QDate.currentDate())
+        days = 30 if mode == "Last 30 days" else 90
+        start = date.fromordinal(end.toordinal() - (days - 1))
+        return start, end
 
     def set_data(self, rows: list[dict], working_hours_raw: dict, focus_weights: dict) -> None:
         self.rows = rows
@@ -130,3 +174,14 @@ class FocusScreen(QWidget):
                 self.day_table.selectRow(r)
                 return True
         return False
+
+    def _on_mode_changed(self, mode: str) -> None:
+        is_single = mode == "Single day"
+        is_range = mode == "Date interval"
+        self.day_picker.setEnabled(is_single)
+        self.from_picker.setEnabled(is_range)
+        self.to_picker.setEnabled(is_range)
+
+
+def _qdate_to_date(value: QDate) -> date:
+    return date(value.year(), value.month(), value.day())

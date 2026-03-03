@@ -62,4 +62,12 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE intervals ADD COLUMN teams_context_name TEXT;
         """,
     ),
+    (
+        "0003_interval_indexes",
+        """
+        CREATE INDEX IF NOT EXISTS idx_intervals_end ON intervals(end_time);
+        CREATE INDEX IF NOT EXISTS idx_intervals_start_end ON intervals(start_time, end_time);
+        CREATE INDEX IF NOT EXISTS idx_intervals_day_filters ON intervals(is_idle, is_remote_desktop, category);
+        """,
+    ),
 ]

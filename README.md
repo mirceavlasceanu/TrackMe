@@ -2,6 +2,8 @@
 
 Local-only Windows desktop time tracking app with SQLite storage and PySide6 UI.
 
+Version: `2.0.0`
+
 ## Run
 
 1. Create and activate a virtual environment.
@@ -11,6 +13,11 @@ Local-only Windows desktop time tracking app with SQLite storage and PySide6 UI.
    `python main.py`
 4. Run tests:
    `pytest -q`
+
+## Build end-user installer
+
+Use the installer workflow in [`installer/README.md`](installer/README.md).
+It builds a production installer that excludes tests and dev-only dependencies.
 
 ## Data location
 

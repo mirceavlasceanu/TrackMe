@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QTime
+from PySide6.QtCore import QTime, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -37,6 +37,8 @@ _THEME_OPTIONS = [
 
 
 class SettingsScreen(QWidget):
+    run_setup_requested = Signal()
+
     def __init__(self):
         super().__init__()
 
@@ -53,6 +55,8 @@ class SettingsScreen(QWidget):
         self.privacy_combo = QComboBox()
         for label, value in _PRIVACY_OPTIONS:
             self.privacy_combo.addItem(label, value)
+        self.privacy_preview = QLabel("")
+        self.privacy_preview.setWordWrap(True)
         self.theme_combo = QComboBox()
         for label, value in _THEME_OPTIONS:
             self.theme_combo.addItem(label, value)
@@ -94,18 +98,27 @@ class SettingsScreen(QWidget):
         self._apply_tooltips()
 
         self.save_button = QPushButton("Save Settings")
+        self.run_setup_button = QPushButton("Run Setup Wizard Again")
         self.status = QLabel("-")
+        self.show_advanced = QCheckBox("Show advanced options")
+        self.show_advanced.setChecked(False)
 
         self._content = QWidget()
         self._content.setMaximumWidth(980)
         content_layout = QVBoxLayout(self._content)
-        content_layout.addWidget(self._build_tracking_group())
-        content_layout.addWidget(self._build_working_hours_group())
-        content_layout.addWidget(self._build_focus_group())
-        content_layout.addWidget(self._build_exclusions_group())
+        self.tracking_group = self._build_tracking_group()
+        self.working_group = self._build_working_hours_group()
+        self.focus_group = self._build_focus_group()
+        self.exclusions_group = self._build_exclusions_group()
+        content_layout.addWidget(self.tracking_group)
+        content_layout.addWidget(self.working_group)
+        content_layout.addWidget(self.show_advanced)
+        content_layout.addWidget(self.focus_group)
+        content_layout.addWidget(self.exclusions_group)
 
         actions = QHBoxLayout()
         actions.addWidget(self.save_button)
+        actions.addWidget(self.run_setup_button)
         actions.addWidget(self.status)
         actions.addStretch(1)
         content_layout.addLayout(actions)
@@ -120,15 +133,21 @@ class SettingsScreen(QWidget):
         root.addWidget(scroll)
 
         self._apply_responsive_sizes()
+        self.privacy_combo.currentIndexChanged.connect(self._update_privacy_preview)
+        self.show_advanced.toggled.connect(self._toggle_advanced_groups)
+        self.run_setup_button.clicked.connect(self.run_setup_requested.emit)
+        self._update_privacy_preview()
+        self._toggle_advanced_groups(False)
 
     def _build_tracking_group(self) -> QWidget:
         group = QGroupBox("Tracking")
         form = QFormLayout(group)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.addRow("Poll interval (seconds)", self.poll_input)
-        form.addRow("Idle threshold (seconds)", self.idle_input)
-        form.addRow("Away threshold (seconds)", self.away_input)
+        form.addRow("How often to check activity", self.poll_input)
+        form.addRow("Mark me idle after", self.idle_input)
+        form.addRow("Mark me away after", self.away_input)
         form.addRow("Privacy mode", self.privacy_combo)
+        form.addRow("Privacy preview", self.privacy_preview)
         form.addRow("Theme mode", self.theme_combo)
         form.addRow("App version", self.version_label)
         form.addRow("", self.capture_title)
@@ -190,6 +209,7 @@ class SettingsScreen(QWidget):
         mode = s.get("privacy_mode", PrivacyMode.DOMAIN_ONLY.value)
         idx = max(0, self.privacy_combo.findData(mode))
         self.privacy_combo.setCurrentIndex(idx)
+        self._update_privacy_preview()
         theme_mode = s.get("theme_mode", "system")
         theme_idx = max(0, self.theme_combo.findData(theme_mode))
         self.theme_combo.setCurrentIndex(theme_idx)
@@ -310,6 +330,15 @@ class SettingsScreen(QWidget):
             widget.setMaximumWidth(280)
         for widget in [self.excluded_apps, self.excluded_domains, self.excluded_workbooks]:
             widget.setMaximumHeight(56)
+        self.run_setup_button.setMaximumWidth(220)
+
+    def _update_privacy_preview(self) -> None:
+        mode = self.privacy_combo.currentData() or PrivacyMode.DOMAIN_ONLY.value
+        self.privacy_preview.setText(_privacy_preview_text(str(mode)))
+
+    def _toggle_advanced_groups(self, show: bool) -> None:
+        self.focus_group.setVisible(show)
+        self.exclusions_group.setVisible(show)
 
 
 def _weight_spin() -> QDoubleSpinBox:
@@ -330,3 +359,11 @@ def _parse_time(value: str) -> QTime:
     if not t.isValid():
         return QTime(9, 0)
     return t
+
+
+def _privacy_preview_text(mode: str) -> str:
+    if mode == PrivacyMode.FULL.value:
+        return "Stores full URL/title/context locally. Example: https://docs.python.org | Sprint Planning - Teams."
+    if mode == PrivacyMode.HASHED.value:
+        return "Stores SHA-256 hashes of URL/title/context text. Original text is not persisted."
+    return "Stores domain only and redacts title/context text. Example: docs.python.org | [redacted]."

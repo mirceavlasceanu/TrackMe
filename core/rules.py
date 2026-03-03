@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import csv
 from dataclasses import asdict
 from pathlib import Path
 from typing import Iterable, Optional
@@ -94,6 +95,84 @@ def export_rules(path: Path, rules: Iterable[Rule]) -> None:
 def import_rules(path: Path) -> list[Rule]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     return [Rule(**item) for item in payload]
+
+
+def export_rules_csv(path: Path, rules: Iterable[Rule]) -> None:
+    fieldnames = ["id", "enabled", "priority", "field", "match_type", "pattern", "category"]
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in rules:
+            writer.writerow(
+                {
+                    "id": "" if r.id is None else r.id,
+                    "enabled": "true" if r.enabled else "false",
+                    "priority": r.priority,
+                    "field": r.field,
+                    "match_type": r.match_type,
+                    "pattern": r.pattern,
+                    "category": r.category,
+                }
+            )
+
+
+def import_rules_csv(path: Path) -> list[Rule]:
+    out: list[Rule] = []
+    with path.open("r", newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            rid_txt = (row.get("id") or "").strip()
+            rid = int(rid_txt) if rid_txt else None
+            enabled_txt = (row.get("enabled") or "true").strip().lower()
+            enabled = enabled_txt in {"1", "true", "yes", "y"}
+            priority_txt = (row.get("priority") or "0").strip()
+            priority = int(priority_txt) if priority_txt else 0
+            out.append(
+                Rule(
+                    id=rid,
+                    enabled=enabled,
+                    priority=priority,
+                    field=(row.get("field") or "").strip(),
+                    match_type=(row.get("match_type") or "contains").strip(),
+                    pattern=(row.get("pattern") or "").strip(),
+                    category=(row.get("category") or "Unknown").strip(),
+                )
+            )
+    return out
+
+
+def merge_rules(existing: list[Rule], imported: list[Rule]) -> list[Rule]:
+    # Match imported file rows to existing rules by deterministic key.
+    merged = list(existing)
+    index = {(r.field, r.match_type, r.pattern.lower()): i for i, r in enumerate(merged)}
+    next_priority = max((r.priority for r in merged), default=-1) + 1
+    for rule in imported:
+        key = (rule.field, rule.match_type, rule.pattern.lower())
+        if key in index:
+            i = index[key]
+            merged[i].enabled = rule.enabled
+            merged[i].category = rule.category
+        else:
+            rule.priority = next_priority
+            next_priority += 1
+            merged.append(rule)
+            index[key] = len(merged) - 1
+    return sorted(merged, key=lambda r: r.priority)
+
+
+def import_rules_any(path: Path) -> list[Rule]:
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        return import_rules_csv(path)
+    return import_rules(path)
+
+
+def export_rules_any(path: Path, rules: Iterable[Rule]) -> None:
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        export_rules_csv(path, rules)
+        return
+    export_rules(path, rules)
 
 
 def suggested_default_rules() -> list[Rule]:
