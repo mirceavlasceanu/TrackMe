@@ -37,3 +37,7 @@ def app_icon_png_path() -> Path:
 
 def app_icon_ico_path() -> Path:
     return resource_path("assets/trackme.ico")
+
+
+def tray_icon_ico_path() -> Path:
+    return resource_path("assets/trackme_tray.ico")

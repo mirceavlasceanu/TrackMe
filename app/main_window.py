@@ -31,12 +31,12 @@ from core.models import Rule
 from core.rules import RuleEngine
 from services.history_import_worker import BrowserHistoryImportWorker
 from services.history_importer import BrowserHistoryImporter
-from services.settings_service import SETUP_VERSION, SettingsService
+from services.settings_service import SettingsService
 from services.tracking_worker import TrackingWorker
 from storage.repository import Repository
 from utils.startup import apply_startup_setting, is_startup_enabled
 from utils.version import APP_VERSION
-from utils.paths import app_icon_ico_path, app_icon_png_path
+from utils.paths import app_icon_ico_path, app_icon_png_path, tray_icon_ico_path
 
 logger = logging.getLogger(__name__)
 
@@ -165,8 +165,7 @@ class MainWindow(QMainWindow):
         if self._setup_prompted_once:
             return
         completed = bool(self.settings.get("first_run_setup_completed", False))
-        setup_version = int(self.settings.get("setup_version", 0))
-        if completed and setup_version >= SETUP_VERSION:
+        if completed:
             return
         self._setup_prompted_once = True
         wizard = SetupWizard(self.settings)
@@ -459,7 +458,10 @@ class MainWindow(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray_icon = QSystemTrayIcon(self)
-        icon = self._app_icon if not self._app_icon.isNull() else self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        tray_icon = QIcon(str(tray_icon_ico_path())) if tray_icon_ico_path().exists() else QIcon()
+        icon = tray_icon if not tray_icon.isNull() else (
+            self._app_icon if not self._app_icon.isNull() else self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        )
         self.tray_icon.setIcon(icon)
         if self.windowIcon().isNull():
             self.setWindowIcon(icon)

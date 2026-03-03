@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 from utils.time_format import format_hms
+from utils.paths import app_icon_png_path
 
 
 class DashboardScreen(QWidget):
@@ -27,6 +30,16 @@ class DashboardScreen(QWidget):
         root.addWidget(self.focus_score)
         root.addWidget(self.collector_status)
         root.addStretch(1)
+
+        self._bg_pixmap = QPixmap(str(app_icon_png_path())) if app_icon_png_path().exists() else QPixmap()
+        self._bg_label = QLabel(self)
+        self._bg_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._bg_label.setScaledContents(True)
+        effect = QGraphicsOpacityEffect(self._bg_label)
+        effect.setOpacity(0.16)
+        self._bg_label.setGraphicsEffect(effect)
+        self._bg_label.lower()
+        self._position_background()
 
     def set_running(self, running: bool) -> None:
         self.start_button.setEnabled(not running)
@@ -57,3 +70,19 @@ class DashboardScreen(QWidget):
         teams = "ON" if status.get("teams_context") else "OFF"
         mode = "Simulation" if status.get("simulation_mode") else "Live"
         self.collector_status.setText(f"Collectors: Browser {browser} | Excel {excel} | Teams {teams} | Mode {mode}")
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._position_background()
+
+    def _position_background(self) -> None:
+        if self._bg_pixmap.isNull():
+            self._bg_label.hide()
+            return
+        target = max(180, min(340, self.width() // 3))
+        pix = self._bg_pixmap.scaled(target, target, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        self._bg_label.setPixmap(pix)
+        self._bg_label.resize(pix.size())
+        self._bg_label.move(max(8, self.width() - pix.width() - 16), max(8, self.height() - pix.height() - 14))
+        self._bg_label.show()
+        self._bg_label.lower()

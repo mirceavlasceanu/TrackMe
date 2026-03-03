@@ -13,6 +13,9 @@ SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 SetupIconFile=..\assets\trackme.ico
+CloseApplications=yes
+CloseApplicationsFilter=TrackMe.exe
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -29,3 +32,14 @@ Name: "{autodesktop}\TrackMe"; Filename: "{app}\TrackMe.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\TrackMe.exe"; Description: "Launch TrackMe"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  if CurStep = ssInstall then
+  begin
+    Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM TrackMe.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+end;
