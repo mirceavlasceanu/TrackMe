@@ -5,7 +5,7 @@ from datetime import date
 
 from PySide6.QtCharts import QBarCategoryAxis, QBarSeries, QBarSet, QChart, QChartView, QValueAxis
 from PySide6.QtCore import QDate, Qt, Signal
-from PySide6.QtGui import QPainter
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -63,12 +65,12 @@ class InsightsScreen(QWidget):
         self.main_table = QTableWidget(0, 2)
         self.main_table.setHorizontalHeaderLabels(["Name", "Duration"])
         self.main_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.main_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
 
         self.drilldown_title = QLabel("Details")
         self.drilldown_table = QTableWidget(0, 2)
         self.drilldown_table.setHorizontalHeaderLabels(["Context", "Duration"])
-
-        root = QVBoxLayout(self)
+        self.drilldown_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
 
         top_row_1 = QHBoxLayout()
         top_row_1.addWidget(QLabel("Range"))
@@ -86,12 +88,18 @@ class InsightsScreen(QWidget):
         top_row_2.addWidget(self.chart_unit)
         top_row_2.addWidget(self.refresh_button)
         top_row_2.addStretch(1)
+        controls_area = QWidget()
+        controls_layout = QVBoxLayout(controls_area)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.addLayout(top_row_1)
+        controls_layout.addLayout(top_row_2)
+        controls_layout.addWidget(self.range_label)
+        controls_layout.addWidget(self.focus_label)
 
-        root.addLayout(top_row_1)
-        root.addLayout(top_row_2)
-        root.addWidget(self.range_label)
-        root.addWidget(self.focus_label)
-        root.addWidget(self.chart["view"], stretch=2)
+        chart_area = QWidget()
+        chart_layout = QVBoxLayout(chart_area)
+        chart_layout.setContentsMargins(0, 0, 0, 0)
+        chart_layout.addWidget(self.chart["view"], stretch=2)
 
         buttons = QHBoxLayout()
         buttons.addWidget(self.btn_categories)
@@ -100,11 +108,46 @@ class InsightsScreen(QWidget):
         buttons.addWidget(self.btn_overtime)
         buttons.addWidget(self.btn_contexts)
         buttons.addStretch(1)
-        root.addLayout(buttons)
+        chart_layout.addLayout(buttons)
 
-        root.addWidget(self.main_table, stretch=1)
-        root.addWidget(self.drilldown_title)
-        root.addWidget(self.drilldown_table, stretch=1)
+        main_area = QWidget()
+        main_layout = QVBoxLayout(main_area)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addWidget(self.main_table, stretch=1)
+
+        drilldown_area = QWidget()
+        drilldown_layout = QVBoxLayout(drilldown_area)
+        drilldown_layout.setContentsMargins(0, 0, 0, 0)
+        drilldown_layout.addWidget(self.drilldown_title)
+        drilldown_layout.addWidget(self.drilldown_table, stretch=1)
+
+        self.tables_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.tables_splitter.addWidget(main_area)
+        self.tables_splitter.addWidget(drilldown_area)
+        self.tables_splitter.setStretchFactor(0, 1)
+        self.tables_splitter.setStretchFactor(1, 1)
+
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.addWidget(controls_area)
+        self.splitter.addWidget(chart_area)
+        self.splitter.addWidget(self.tables_splitter)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setStretchFactor(2, 2)
+
+        self._content = QWidget()
+        content_root = QVBoxLayout(self._content)
+        content_root.setContentsMargins(0, 0, 0, 0)
+        content_root.addWidget(self.splitter, stretch=1)
+        self._content.setMinimumHeight(900)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setWidget(self._content)
+
+        root = QVBoxLayout(self)
+        root.addWidget(self._scroll)
 
         self.mode.currentTextChanged.connect(self._on_mode_changed)
         self.chart_unit.currentTextChanged.connect(self._on_chart_unit_changed)
@@ -117,6 +160,17 @@ class InsightsScreen(QWidget):
         self.main_table.itemSelectionChanged.connect(self._on_main_selection)
 
         self._on_mode_changed(self.mode.currentText())
+
+    def apply_theme(self, mode: str) -> None:
+        chart: QChart = self.chart["chart"]
+        dark = mode == "dark"
+        chart.setTheme(QChart.ChartTheme.ChartThemeDark if dark else QChart.ChartTheme.ChartThemeLight)
+        title_brush = QColor("#ffffff" if dark else "#132033")
+        chart.setTitleBrush(title_brush)
+        for axis in chart.axes():
+            axis.setLabelsColor(title_brush)
+            if hasattr(axis, "setTitleBrush"):
+                axis.setTitleBrush(title_brush)
 
     def selected_range(self) -> tuple[date | None, date | None, str]:
         mode = self.mode.currentText()

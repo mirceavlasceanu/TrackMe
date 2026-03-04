@@ -18,6 +18,7 @@ from collectors.teams_collector import TeamsCollector
 from core.focus import bounded_weights, calculate_focus_score
 from core.interval_aggregator import IntervalAggregator, Snapshot
 from core.models import ActivityContext, IntervalRecord, PrivacyMode
+from core.categories import is_bonus_focus_category, is_distracting_category, normalize_category
 from core.rules import RuleEngine
 from core.simulation import SimulationContextGenerator
 from core.working_hours import is_within_working_hours, parse_working_hours
@@ -61,7 +62,7 @@ class _LiveDaySummary:
         self.category_breakdown[row["category"]] += secs
         if row["is_remote_desktop"]:
             self.remote_desktop_seconds += secs
-        if (row.get("app_name") or "").lower() == "lock screen":
+        if _is_lock_row(row):
             self.lock_screen_seconds += secs
 
         sig = (
@@ -289,6 +290,7 @@ class TrackingWorker(QThread):
 
     def _emit_live(self, snapshot: Snapshot) -> None:
         category, _ = self.rule_engine.categorize(snapshot.context)
+        category = normalize_category(category)
         if self.settings.get("auto_add_rule_candidates", True):
             self._auto_add_rule_candidates(snapshot.context, category)
         payload = {
@@ -305,7 +307,7 @@ class TrackingWorker(QThread):
         self.activity_changed.emit(payload)
 
         work_cfg = parse_working_hours(self.settings.get("working_hours", {}))
-        if category in {"Entertainment", "Social"} and is_within_working_hours(snapshot.context.timestamp, work_cfg):
+        if is_distracting_category(category) and is_within_working_hours(snapshot.context.timestamp, work_cfg):
             self.reminder.emit(f"Reminder: {category} opened during configured working hours.")
 
     def _auto_add_rule_candidates(self, ctx: ActivityContext, category: str) -> None:
@@ -328,7 +330,7 @@ class TrackingWorker(QThread):
                 {
                     "field": field,
                     "pattern": pattern,
-                    "category": category if category != "Unknown" else "Unknown",
+                    "category": category if category != "Neutral" else "Neutral",
                     "match_type": "equals",
                 }
             )
@@ -353,9 +355,9 @@ class TrackingWorker(QThread):
             start = datetime.fromisoformat(row["start_time"])
             end = datetime.fromisoformat(row["end_time"])
             secs = max(0.0, (end - start).total_seconds())
-            if row["category"] in {"Work", "Learning"}:
+            if is_bonus_focus_category(row["category"]):
                 work_learning += secs
-            if row["category"] in {"Entertainment", "Social"} and is_within_working_hours(start, working_cfg):
+            if is_distracting_category(row["category"]) and is_within_working_hours(start, working_cfg):
                 distract += secs
 
         weights = bounded_weights(self.settings.get("focus_weights", {}))
@@ -406,3 +408,16 @@ def _interval_to_row(i: IntervalRecord) -> dict:
 
 def _top_n(source: defaultdict[str, float], n: int = 10) -> list[dict]:
     return [{"name": k, "seconds": v} for k, v in sorted(source.items(), key=lambda x: x[1], reverse=True)[:n]]
+
+
+def _is_lock_row(row: dict) -> bool:
+    app = (row.get("app_name") or "").strip().lower()
+    process = (row.get("process_name") or "").strip().lower()
+    title = (row.get("window_title") or "").strip().lower()
+    if process == "lockscreen":
+        return True
+    if app in {"lock screen", "locked"}:
+        return True
+    if "lock" in app and "screen" in app:
+        return True
+    return title == "locked"

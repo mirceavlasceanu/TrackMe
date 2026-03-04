@@ -1,13 +1,13 @@
 [Setup]
 AppId={{4A01D4E7-2C6A-4E63-B468-4C5F89E2AC08}
 AppName=TrackMe
-AppVersion=2.0.0
+AppVersion=3.5.0
 AppPublisher=TrackMe
 DefaultDirName={autopf}\TrackMe
 DefaultGroupName=TrackMe
 DisableProgramGroupPage=yes
 OutputDir=..\dist_installer
-OutputBaseFilename=TrackMe-2.0.0-Setup
+OutputBaseFilename=TrackMe-3.5.0-Setup
 Compression=lzma
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible

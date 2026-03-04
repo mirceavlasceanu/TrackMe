@@ -23,6 +23,7 @@ def run() -> int:
     db = Database(db_path())
     db.migrate()
     repo = Repository(db)
+    repo.normalize_legacy_categories()
     repo.ensure_default_rules()
     repo.recategorize_unknown_intervals(RuleEngine(repo.list_rules()))
     settings_service = SettingsService(repo)

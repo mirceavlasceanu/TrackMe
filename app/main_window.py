@@ -1,21 +1,31 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QTimer
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QScrollArea,
+    QStackedWidget,
     QStatusBar,
     QStyle,
     QSystemTrayIcon,
-    QTabWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
 )
 
 from app.screens.advanced import AdvancedScreen
@@ -28,6 +38,7 @@ from app.screens.settings import SettingsScreen
 from app.screens.setup_wizard import SetupWizard
 from app.screens.timeline import TimelineScreen
 from core.models import Rule
+from core.categories import is_distracting_category, is_focus_category, normalize_category
 from core.rules import RuleEngine
 from services.history_import_worker import BrowserHistoryImportWorker
 from services.history_importer import BrowserHistoryImporter
@@ -55,10 +66,10 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._shutdown_prepared = False
         self.tray_icon: QSystemTrayIcon | None = None
+        self._last_trend_refresh_ts = 0.0
+        self._cached_trend: dict = {}
+        self._saving_rules = False
 
-        self.tabs = QTabWidget()
-        self.statistics_tabs = QTabWidget()
-        self.settings_tabs = QTabWidget()
         self.dashboard = DashboardScreen()
         self.timeline = TimelineScreen()
         self.insights = InsightsScreen()
@@ -69,26 +80,17 @@ class MainWindow(QMainWindow):
         self.advanced = AdvancedScreen()
         self.history_importer = BrowserHistoryImporter(repo)
 
-        self.statistics_tabs.addTab(self.timeline, "Timeline")
-        self.statistics_tabs.addTab(self.insights, "Insights")
-        self.statistics_tabs.addTab(self.focus, "Focus")
-
-        self.settings_tabs.addTab(self.settings_ui, "General")
-        self.settings_tabs.addTab(self.rules, "Rules & Categories")
-        self.settings_tabs.addTab(self.export_ui, "Export")
-        self.settings_tabs.addTab(self.advanced, "Advanced")
-
-        self.tabs.addTab(self.dashboard, "Dashboard")
-        self.tabs.addTab(self.statistics_tabs, "Statistics")
-        self.tabs.addTab(self.settings_tabs, "Settings")
-
         self.setWindowTitle(f"TrackMe v{APP_VERSION}")
-        self.setMinimumSize(1000, 700)
+        self.setMinimumSize(1200, 760)
         self._app_icon = self._load_app_icon()
         if not self._app_icon.isNull():
             self.setWindowIcon(self._app_icon)
-        self.setCentralWidget(self.tabs)
+        self._build_shell()
         self.setStatusBar(QStatusBar())
+        self._rules_autosave_timer = QTimer(self)
+        self._rules_autosave_timer.setSingleShot(True)
+        self._rules_autosave_timer.setInterval(900)
+        self._rules_autosave_timer.timeout.connect(self._autosave_rules)
 
         self._load_initial()
         self._wire_events()
@@ -99,16 +101,102 @@ class MainWindow(QMainWindow):
             app.aboutToQuit.connect(self._prepare_shutdown)
         QTimer.singleShot(0, self.start_tracking)
 
+    def _build_shell(self) -> None:
+        self.nav_list = QListWidget()
+        self.nav_list.setObjectName("SideNav")
+        self.nav_list.setFixedWidth(210)
+        self.page_stack = QStackedWidget()
+
+        self.header_title = QLabel("TrackMe")
+        self.header_title.setObjectName("HeaderTitle")
+        self.header_subtitle = QLabel("Smart activity tracking and review")
+        self.header_subtitle.setObjectName("HeaderSubtitle")
+        self.header_status = QLabel("Stopped")
+        self.header_status.setObjectName("StatusChip")
+        self.quick_start_button = QToolButton()
+        self.quick_start_button.setText("Start")
+        self.quick_stop_button = QToolButton()
+        self.quick_stop_button.setText("Stop")
+        self.quick_refresh_button = QToolButton()
+        self.quick_refresh_button.setText("Refresh")
+
+        self._pages: list[tuple[str, QWidget]] = [
+            ("Dashboard", self.dashboard),
+            ("Timeline", self.timeline),
+            ("Insights", self.insights),
+            ("Focus", self.focus),
+            ("Rules", self.rules),
+            ("Settings", self.settings_ui),
+            ("Export", self.export_ui),
+            ("Advanced", self.advanced),
+        ]
+        self._wrapped_to_page: dict[QWidget, QWidget] = {}
+        for name, widget in self._pages:
+            self.nav_list.addItem(QListWidgetItem(name))
+            wrapped = self._make_scrollable_page(widget)
+            self._wrapped_to_page[wrapped] = widget
+            self.page_stack.addWidget(wrapped)
+        self.nav_list.setCurrentRow(0)
+
+        header_text = QVBoxLayout()
+        header_text.addWidget(self.header_title)
+        header_text.addWidget(self.header_subtitle)
+        header_text.setSpacing(0)
+
+        header_actions = QHBoxLayout()
+        header_actions.addWidget(self.quick_start_button)
+        header_actions.addWidget(self.quick_stop_button)
+        header_actions.addWidget(self.quick_refresh_button)
+        header_actions.addWidget(self.header_status)
+        header_actions.setSpacing(8)
+
+        header = QHBoxLayout()
+        header.addLayout(header_text, 1)
+        header.addLayout(header_actions)
+
+        content = QHBoxLayout()
+        content.addWidget(self.nav_list)
+        content.addWidget(self.page_stack, 1)
+        content.setSpacing(12)
+
+        wrapper = QWidget()
+        root = QVBoxLayout(wrapper)
+        root.addLayout(header)
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.HLine)
+        divider.setFrameShadow(QFrame.Shadow.Sunken)
+        root.addWidget(divider)
+        root.addLayout(content, 1)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+        self.setCentralWidget(wrapper)
+
+    def _make_scrollable_page(self, page: QWidget) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(page)
+        return scroll
+
     def _load_initial(self) -> None:
         self.settings["start_with_windows"] = is_startup_enabled()
         self.settings_ui.set_settings(self.settings)
         self.rules.set_rules(self.repo.list_rules())
+        self.dashboard.set_candidates(self.repo.get_rule_candidate_queue())
         self.refresh_timeline()
         self.refresh_summary()
 
     def _wire_events(self) -> None:
+        self.nav_list.currentRowChanged.connect(self.page_stack.setCurrentIndex)
+        self.quick_start_button.clicked.connect(self.start_tracking)
+        self.quick_stop_button.clicked.connect(self.stop_tracking)
+        self.quick_refresh_button.clicked.connect(self._refresh_current_page)
+
         self.dashboard.start_button.clicked.connect(self.start_tracking)
         self.dashboard.stop_button.clicked.connect(self.stop_tracking)
+        self.dashboard.approve_selected_button.clicked.connect(self.approve_selected_candidates)
+        self.dashboard.approve_all_button.clicked.connect(self.approve_all_candidates)
+        self.dashboard.dismiss_selected_button.clicked.connect(self.dismiss_selected_candidates)
 
         self.timeline.refresh_button.clicked.connect(self.refresh_timeline)
         self.timeline.filter_idle.toggled.connect(self.refresh_timeline)
@@ -117,12 +205,16 @@ class MainWindow(QMainWindow):
         self.timeline.day_picker.dateChanged.connect(self.refresh_timeline)
         self.timeline.from_picker.dateChanged.connect(self.refresh_timeline)
         self.timeline.to_picker.dateChanged.connect(self.refresh_timeline)
+        self.timeline.override_requested.connect(self._apply_timeline_override)
+        self.timeline.add_rule_requested.connect(self._add_rule_from_timeline)
+        self.timeline.ignore_app_requested.connect(self._ignore_app_from_timeline)
 
         self.rules.btn_delete.clicked.connect(self.delete_selected_rules)
         self.rules.btn_save.clicked.connect(self.save_rules)
         self.rules.btn_approve_selected.clicked.connect(self.approve_selected_candidates)
         self.rules.btn_approve_all.clicked.connect(self.approve_all_candidates)
         self.rules.bind_io(lambda: self.rules.read_rules(), self._set_rules)
+        self.rules.rules_changed.connect(self._schedule_rules_autosave)
 
         self.settings_ui.save_button.clicked.connect(self.save_settings)
         self.settings_ui.run_setup_requested.connect(self.run_setup_wizard_from_settings)
@@ -134,6 +226,8 @@ class MainWindow(QMainWindow):
         self.advanced.data.import_domains_button.clicked.connect(self.import_browser_domains)
         self.advanced.reset.delete_day_requested.connect(self.delete_day_entries)
         self.advanced.reset.delete_all_requested.connect(self.delete_all_entries)
+        self.dashboard.set_running(False)
+        self.quick_stop_button.setEnabled(False)
 
     def _load_app_icon(self) -> QIcon:
         for p in [app_icon_ico_path(), app_icon_png_path()]:
@@ -156,10 +250,13 @@ class MainWindow(QMainWindow):
         self.worker.summary_updated.connect(self._on_summary)
         self.worker.reminder.connect(self._on_reminder)
         self.worker.status.connect(self._on_status)
-        self.worker.rule_candidate.connect(self.rules.add_candidate)
+        self.worker.rule_candidate.connect(self._on_rule_candidate)
         self.dashboard.update_collector_status(self.worker.collector_status())
         self.worker.start()
         self.dashboard.set_running(True)
+        self.quick_start_button.setEnabled(False)
+        self.quick_stop_button.setEnabled(True)
+        self._set_header_status("Running", is_running=True)
 
     def _ensure_setup_completed(self) -> None:
         if self._setup_prompted_once:
@@ -187,6 +284,9 @@ class MainWindow(QMainWindow):
         self.worker.stop_tracking()
         self.worker.wait(4000)
         self.dashboard.set_running(False)
+        self.quick_start_button.setEnabled(True)
+        self.quick_stop_button.setEnabled(False)
+        self._set_header_status("Stopped", is_running=False)
         self.refresh_summary()
 
     def save_settings(self) -> None:
@@ -226,38 +326,62 @@ class MainWindow(QMainWindow):
             self.repo.delete_rule(rid)
         self.save_rules()
 
-    def save_rules(self) -> None:
-        incoming = self.rules.read_rules()
-        existing_ids = {r.id for r in self.repo.list_rules() if r.id is not None}
-        kept_ids = set()
+    def save_rules(self, silent: bool = False) -> None:
+        if self._saving_rules:
+            return
+        self._saving_rules = True
+        try:
+            incoming = self.rules.read_rules()
+            existing_ids = {r.id for r in self.repo.list_rules() if r.id is not None}
+            kept_ids = set()
 
-        for idx, rule in enumerate(incoming):
-            rule.priority = idx
-            rid = self.repo.upsert_rule(rule)
-            kept_ids.add(rid)
+            for idx, rule in enumerate(incoming):
+                rule.priority = idx
+                rid = self.repo.upsert_rule(rule)
+                kept_ids.add(rid)
 
-        for rid in existing_ids - kept_ids:
-            self.repo.delete_rule(rid)
+            for rid in existing_ids - kept_ids:
+                self.repo.delete_rule(rid)
 
-        latest_rules = self.repo.list_rules()
-        self.rules.set_rules(latest_rules)
-        self.rule_engine.set_rules(latest_rules)
-        changed = self.repo.recategorize_intervals(self.rule_engine, only_unknown=False)
-        self.statusBar().showMessage(f"Rules saved. Updated {changed} historical intervals.", 5000)
-        self.refresh_timeline()
-        self.refresh_summary()
+            latest_rules = self.repo.list_rules()
+            self.rules.set_rules(latest_rules)
+            self.rule_engine.set_rules(latest_rules)
+            changed = self.repo.recategorize_intervals(self.rule_engine, only_unknown=False)
+            if not silent:
+                self.statusBar().showMessage(f"Rules saved. Updated {changed} historical intervals.", 5000)
+            self.refresh_timeline()
+            self.refresh_summary()
+        finally:
+            self._saving_rules = False
 
     def approve_selected_candidates(self) -> None:
-        candidates = self.rules.take_selected_candidates()
+        candidates = self.dashboard.take_selected_candidates()
+        if not candidates:
+            candidates = self.rules.take_selected_candidates()
         if not candidates:
             return
         self._persist_rule_candidates(candidates)
+        self.repo.save_rule_candidate_queue(self.dashboard.get_candidates())
 
     def approve_all_candidates(self) -> None:
-        candidates = self.rules.take_all_candidates()
+        candidates = self.dashboard.take_all_candidates()
+        if not candidates:
+            candidates = self.rules.take_all_candidates()
         if not candidates:
             return
         self._persist_rule_candidates(candidates)
+        self.repo.save_rule_candidate_queue(self.dashboard.get_candidates())
+
+    def dismiss_selected_candidates(self) -> None:
+        self.dashboard.dismiss_selected_candidates()
+        self.repo.save_rule_candidate_queue(self.dashboard.get_candidates())
+
+    def _on_rule_candidate(self, candidate: dict) -> None:
+        # Keep queue deduplicated and persistent across days/restarts.
+        inserted = self.dashboard.add_candidate(candidate)
+        if not inserted:
+            return
+        self.repo.save_rule_candidate_queue(self.dashboard.get_candidates())
 
     def _persist_rule_candidates(self, candidates: list[dict]) -> None:
         existing = self.repo.list_rules()
@@ -275,7 +399,7 @@ class MainWindow(QMainWindow):
                     priority=next_priority,
                     field=c["field"],
                     pattern=c["pattern"],
-                    category=c.get("category", "Unknown"),
+                    category=c.get("category", "Neutral"),
                     match_type=c.get("match_type", "equals"),
                 )
             )
@@ -303,6 +427,7 @@ class MainWindow(QMainWindow):
         day = datetime.now().date()
         summary = self.repo.summary_for_period(day, day, label=day.isoformat())
         self.dashboard.update_summary(summary)
+        self._update_dashboard_productivity(summary, force_trend_refresh=True)
         self.insights.render(
             summary,
             self.settings.get("working_hours", {}),
@@ -330,6 +455,7 @@ class MainWindow(QMainWindow):
 
     def _on_summary(self, summary: dict) -> None:
         self.dashboard.update_summary(summary)
+        self._update_dashboard_productivity(summary, force_trend_refresh=False)
 
     def _on_reminder(self, text: str) -> None:
         self.statusBar().showMessage(text, 8000)
@@ -337,6 +463,10 @@ class MainWindow(QMainWindow):
     def _on_status(self, s: str) -> None:
         self.statusBar().showMessage(f"Tracking {s}", 3000)
         self.dashboard.set_running(s == "running")
+        running = s == "running"
+        self.quick_start_button.setEnabled(not running)
+        self.quick_stop_button.setEnabled(running)
+        self._set_header_status("Running" if running else "Stopped", is_running=running)
 
     def export_csv(self) -> None:
         day = self.export_ui.selected_date()
@@ -435,30 +565,36 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is None:
             return
+        # Safe baseline: prefer native rendering for readability.
+        app.setStyleSheet("")
         if mode == "dark":
-            app.setStyleSheet(
-                "QWidget { background: #1e1e1e; color: #eaeaea; } "
-                "QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox, QDateEdit, QTimeEdit, QTableWidget { background: #2a2a2a; color: #f2f2f2; border: 1px solid #3a3a3a; } "
-                "QPushButton { background: #2f3b52; color: #ffffff; border: 1px solid #42506b; padding: 4px 8px; } "
-                "QPushButton:hover { background: #3a4a67; } "
-                "QTabBar::tab { background: #2a2a2a; padding: 6px 10px; } "
-                "QTabBar::tab:selected { background: #3b3b3b; }"
-            )
-        elif mode == "light":
-            app.setStyleSheet(
-                "QWidget { background: #f7f7f7; color: #202124; } "
-                "QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox, QDateEdit, QTimeEdit, QTableWidget { background: #ffffff; color: #202124; border: 1px solid #d8d8d8; } "
-                "QPushButton { background: #f0f3ff; color: #202124; border: 1px solid #c7d2ff; padding: 4px 8px; } "
-                "QPushButton:hover { background: #e6ebff; }"
-            )
-        else:
-            app.setStyleSheet("")
+            app.setStyle("Fusion")
+            palette = QPalette()
+            palette.setColor(QPalette.ColorRole.Window, QColor(53, 53, 53))
+            palette.setColor(QPalette.ColorRole.WindowText, QColor(255, 255, 255))
+            palette.setColor(QPalette.ColorRole.Base, QColor(35, 35, 35))
+            palette.setColor(QPalette.ColorRole.AlternateBase, QColor(53, 53, 53))
+            palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(255, 255, 255))
+            palette.setColor(QPalette.ColorRole.ToolTipText, QColor(255, 255, 255))
+            palette.setColor(QPalette.ColorRole.Text, QColor(255, 255, 255))
+            palette.setColor(QPalette.ColorRole.Button, QColor(53, 53, 53))
+            palette.setColor(QPalette.ColorRole.ButtonText, QColor(255, 255, 255))
+            palette.setColor(QPalette.ColorRole.BrightText, QColor(255, 0, 0))
+            palette.setColor(QPalette.ColorRole.Highlight, QColor(42, 130, 218))
+            palette.setColor(QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))
+            app.setPalette(palette)
+            self.insights.apply_theme("dark")
+            return
+
+        # system/light -> native platform palette for maximum legibility
+        app.setPalette(app.style().standardPalette())
+        self.insights.apply_theme("light")
 
     def _setup_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray_icon = QSystemTrayIcon(self)
-        tray_icon = QIcon(str(tray_icon_ico_path())) if tray_icon_ico_path().exists() else QIcon()
+        tray_icon = self._load_tray_icon()
         icon = tray_icon if not tray_icon.isNull() else (
             self._app_icon if not self._app_icon.isNull() else self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
         )
@@ -544,3 +680,191 @@ class MainWindow(QMainWindow):
             if m.message in (0x0011, 0x0016):  # WM_QUERYENDSESSION / WM_ENDSESSION
                 self._prepare_shutdown()
         return super().nativeEvent(eventType, message)
+
+    def _load_tray_icon(self) -> QIcon:
+        candidates = [tray_icon_ico_path(), app_icon_png_path(), app_icon_ico_path()]
+        for path in candidates:
+            if not path.exists():
+                continue
+            src = QPixmap(str(path))
+            if src.isNull():
+                continue
+            side = 64
+            target_side = 52
+            canvas = QPixmap(side, side)
+            canvas.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(canvas)
+            scaled = src.scaled(
+                target_side,
+                target_side,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            x = (side - scaled.width()) // 2
+            y = (side - scaled.height()) // 2
+            painter.drawPixmap(x, y, scaled)
+            painter.end()
+            return QIcon(canvas)
+        return QIcon()
+
+    def _update_dashboard_productivity(self, summary: dict, force_trend_refresh: bool) -> None:
+        breakdown = self._productivity_breakdown(summary)
+        goals = {
+            "focus_goal_minutes": int(self.settings.get("goal_focus_minutes_per_day", 240)),
+            "max_distracting_minutes": int(self.settings.get("goal_max_distracting_minutes", 45)),
+        }
+        trend = self._productivity_trend(force_refresh=force_trend_refresh)
+        self.dashboard.update_productivity(breakdown, goals, trend)
+
+    def _productivity_breakdown(self, summary: dict) -> dict:
+        blue = 0.0
+        gray = 0.0
+        red = 0.0
+        for item in summary.get("category_breakdown", []):
+            cat = normalize_category(item.get("name"))
+            secs = float(item.get("seconds", 0.0))
+            if is_focus_category(cat):
+                blue += secs
+            elif is_distracting_category(cat):
+                red += secs
+            else:
+                gray += secs
+        return {"blue_seconds": blue, "gray_seconds": gray, "red_seconds": red}
+
+    def _productivity_trend(self, force_refresh: bool = False) -> dict:
+        now = time.time()
+        if not force_refresh and self._cached_trend and (now - self._last_trend_refresh_ts) < 60:
+            return self._cached_trend
+
+        today = datetime.now().date()
+        scores: list[float] = []
+        for offset in range(6, -1, -1):
+            day = today.fromordinal(today.toordinal() - offset)
+            summary = self.repo.summary_for_period(day, day, label=day.isoformat())
+            br = self._productivity_breakdown(summary)
+            blue = br["blue_seconds"]
+            red = br["red_seconds"]
+            gray = br["gray_seconds"]
+            denom = max(1.0, blue + red + gray)
+            score = ((blue - red) / denom) * 100.0
+            scores.append(score)
+
+        direction = "flat"
+        if scores[-1] - scores[0] > 5:
+            direction = "up"
+        elif scores[0] - scores[-1] > 5:
+            direction = "down"
+        trend = {"scores": scores, "direction": direction, "avg_score": (sum(scores) / len(scores)) if scores else 0.0}
+        self._cached_trend = trend
+        self._last_trend_refresh_ts = now
+        return trend
+
+    def _apply_timeline_override(self, app_name: str, category: str) -> None:
+        category = normalize_category(category)
+        rules = self.repo.list_rules()
+        app_key = app_name.strip().lower()
+        target = None
+        for rule in rules:
+            if rule.field == "app" and rule.match_type == "equals" and (rule.pattern or "").strip().lower() == app_key:
+                target = rule
+                break
+
+        if target is None:
+            top_priority = min((r.priority for r in rules), default=0) - 1
+            self.repo.upsert_rule(
+                Rule(
+                    id=None,
+                    enabled=True,
+                    priority=top_priority,
+                    field="app",
+                    pattern=app_name.strip(),
+                    category=category,
+                    match_type="equals",
+                )
+            )
+            verb = "Added"
+        else:
+            target.enabled = True
+            target.category = category
+            self.repo.upsert_rule(target)
+            verb = "Updated"
+
+        latest_rules = self.repo.list_rules()
+        self.rules.set_rules(latest_rules)
+        self.rule_engine.set_rules(latest_rules)
+        changed = self.repo.recategorize_intervals(self.rule_engine, only_unknown=False)
+        self.statusBar().showMessage(f"{verb} app override for '{app_name}' as {category}. Recategorized {changed} intervals.", 7000)
+        self.refresh_timeline()
+        self.refresh_summary()
+
+    def _add_rule_from_timeline(self, app_name: str, category: str) -> None:
+        rules = self.repo.list_rules()
+        key = app_name.strip().lower()
+        exists = any(
+            r.field == "app" and r.match_type == "equals" and (r.pattern or "").strip().lower() == key
+            for r in rules
+        )
+        if exists:
+            self._apply_timeline_override(app_name, category)
+            return
+        next_priority = max((r.priority for r in rules), default=-1) + 1
+        self.repo.upsert_rule(
+            Rule(
+                id=None,
+                enabled=True,
+                priority=next_priority,
+                field="app",
+                pattern=app_name.strip(),
+                category=normalize_category(category),
+                match_type="equals",
+            )
+        )
+        latest_rules = self.repo.list_rules()
+        self.rules.set_rules(latest_rules)
+        self.rule_engine.set_rules(latest_rules)
+        self.statusBar().showMessage(f"Rule created for app '{app_name}'.", 5000)
+
+    def _ignore_app_from_timeline(self, app_name: str) -> None:
+        excluded = {x.strip().lower() for x in self.settings.get("excluded_apps", []) if x.strip()}
+        key = app_name.strip().lower()
+        if not key:
+            return
+        excluded.add(key)
+        next_settings = dict(self.settings)
+        next_settings["excluded_apps"] = sorted(excluded)
+        self.settings_service.save(next_settings)
+        self.settings = self.settings_service.load()
+        self.settings["start_with_windows"] = is_startup_enabled()
+        self.settings_ui.set_settings(self.settings)
+        if self.worker and self.worker.isRunning():
+            self.stop_tracking()
+            self.start_tracking()
+        self.statusBar().showMessage(f"App '{app_name}' added to exclusions.", 6000)
+
+    def _refresh_current_page(self) -> None:
+        current_wrapped = self.page_stack.currentWidget()
+        current = self._wrapped_to_page.get(current_wrapped, current_wrapped)
+        if current is self.dashboard:
+            self.refresh_summary()
+        elif current is self.timeline:
+            self.refresh_timeline()
+        elif current is self.insights:
+            self.refresh_insights()
+        elif current is self.focus:
+            self.refresh_focus()
+        else:
+            self.refresh_summary()
+        self.statusBar().showMessage("Refreshed.", 2000)
+
+    def _set_header_status(self, text: str, is_running: bool) -> None:
+        self.header_status.setText(text)
+        self.header_status.setProperty("running", is_running)
+        self.header_status.style().unpolish(self.header_status)
+        self.header_status.style().polish(self.header_status)
+
+    def _schedule_rules_autosave(self) -> None:
+        self._rules_autosave_timer.start()
+
+    def _autosave_rules(self) -> None:
+        self.save_rules(silent=True)
+        self.statusBar().showMessage("Rules auto-saved.", 2000)

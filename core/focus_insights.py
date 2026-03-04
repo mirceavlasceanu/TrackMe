@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta
 
+from core.categories import is_bonus_focus_category, is_distracting_category, normalize_category
 from core.focus import bounded_weights, calculate_focus_score
 from core.working_hours import WorkingHoursConfig, is_within_working_hours
 
@@ -26,11 +27,11 @@ def focus_metrics(rows: list[dict], working_cfg: WorkingHoursConfig, focus_weigh
         else:
             active_seconds += secs
 
-        cat = row.get("category") or "Unknown"
-        if cat in {"Work", "Learning"} and not row.get("is_idle"):
+        cat = normalize_category(row.get("category"))
+        if is_bonus_focus_category(cat) and not row.get("is_idle"):
             work_learning_seconds += secs
 
-        if cat in {"Entertainment", "Social"} and not row.get("is_idle") and is_within_working_hours(start, working_cfg):
+        if is_distracting_category(cat) and not row.get("is_idle") and is_within_working_hours(start, working_cfg):
             distracting_seconds += secs
 
         if not row.get("is_idle") and secs >= 1500:

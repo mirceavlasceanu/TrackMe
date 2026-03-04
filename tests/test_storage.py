@@ -26,7 +26,7 @@ def test_repo_insert_and_query(tmp_path):
         domain="docs.python.org",
         is_remote_desktop=False,
         rdp_confidence=0.0,
-        category="Learning",
+        category="Focus Work",
         category_source="rule:1",
     )
     repo.insert_intervals([rec])
@@ -66,7 +66,7 @@ def test_daily_summary_has_activity_rollups(tmp_path):
             domain="docs.python.org",
             is_remote_desktop=False,
             rdp_confidence=0.0,
-            category="Learning",
+            category="Focus Work",
             category_source="rule:1",
         ),
         IntervalRecord(
@@ -83,7 +83,7 @@ def test_daily_summary_has_activity_rollups(tmp_path):
             domain="docs.python.org",
             is_remote_desktop=False,
             rdp_confidence=0.0,
-            category="Learning",
+            category="Focus Work",
             category_source="rule:1",
         ),
     ]
@@ -122,4 +122,4 @@ def test_recategorize_unknown_intervals(tmp_path):
     changed = repo.recategorize_unknown_intervals(RuleEngine(repo.list_rules()))
     assert changed >= 1
     rows = repo.list_intervals_for_day(now.date())
-    assert rows[0]["category"] in {"Meetings", "Communication"}
+    assert rows[0]["category"] in {"Other Work"}

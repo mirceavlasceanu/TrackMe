@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -46,11 +47,13 @@ class FocusScreen(QWidget):
         self.day_table = QTableWidget(0, 6)
         self.day_table.setHorizontalHeaderLabels(["Day", "Score", "Idle Pen", "Switch Pen", "Distract Pen", "Bonus"])
         self.day_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.day_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
 
         self.hour_label = QLabel("Select a day to view hourly focus")
         self.hour_table = QTableWidget(0, 6)
         self.hour_table.setHorizontalHeaderLabels(["Hour", "Score", "Idle Pen", "Switch Pen", "Distract Pen", "Bonus"])
         self.hour_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.hour_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
 
         range_row = QHBoxLayout()
         range_row.addWidget(QLabel("Range"))
@@ -69,22 +72,28 @@ class FocusScreen(QWidget):
         top.addWidget(self.refresh_button)
         top.addStretch(1)
 
-        split = QHBoxLayout()
+        split_left = QWidget()
         left = QVBoxLayout()
         left.addWidget(QLabel("Focus by Day"))
         left.addWidget(self.day_table)
+        split_left.setLayout(left)
 
+        split_right = QWidget()
         right = QVBoxLayout()
         right.addWidget(self.hour_label)
         right.addWidget(self.hour_table)
+        split_right.setLayout(right)
 
-        split.addLayout(left, stretch=1)
-        split.addLayout(right, stretch=1)
+        self.splitter = QSplitter()
+        self.splitter.addWidget(split_left)
+        self.splitter.addWidget(split_right)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 1)
 
         root = QVBoxLayout(self)
         root.addLayout(range_row)
         root.addLayout(top)
-        root.addLayout(split, stretch=1)
+        root.addWidget(self.splitter, stretch=1)
 
         self.sort_combo.currentTextChanged.connect(self._render_days)
         self.mode.currentTextChanged.connect(self._on_mode_changed)

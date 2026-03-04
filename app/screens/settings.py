@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QTime, Signal
+from PySide6.QtCore import Qt, QTime, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QSpinBox,
     QTimeEdit,
     QVBoxLayout,
@@ -95,9 +96,16 @@ class SettingsScreen(QWidget):
         self.w_distract = _weight_spin()
         self.w_focus = _weight_spin()
         self.w_work = _weight_spin()
+        self.goal_focus_minutes = QSpinBox()
+        self.goal_focus_minutes.setRange(30, 1000)
+        self.goal_focus_minutes.setSuffix(" min")
+        self.goal_distracting_minutes = QSpinBox()
+        self.goal_distracting_minutes.setRange(5, 600)
+        self.goal_distracting_minutes.setSuffix(" min")
         self._apply_tooltips()
 
         self.save_button = QPushButton("Save Settings")
+        self.recommended_button = QPushButton("Use Recommended")
         self.run_setup_button = QPushButton("Run Setup Wizard Again")
         self.status = QLabel("-")
         self.show_advanced = QCheckBox("Show advanced options")
@@ -110,14 +118,30 @@ class SettingsScreen(QWidget):
         self.working_group = self._build_working_hours_group()
         self.focus_group = self._build_focus_group()
         self.exclusions_group = self._build_exclusions_group()
-        content_layout.addWidget(self.tracking_group)
-        content_layout.addWidget(self.working_group)
-        content_layout.addWidget(self.show_advanced)
-        content_layout.addWidget(self.focus_group)
-        content_layout.addWidget(self.exclusions_group)
+        top_groups = QWidget()
+        top_layout = QVBoxLayout(top_groups)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.addWidget(self.tracking_group)
+        top_layout.addWidget(self.working_group)
+
+        bottom_groups = QWidget()
+        bottom_layout = QVBoxLayout(bottom_groups)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.addWidget(self.show_advanced)
+        bottom_layout.addWidget(self.focus_group)
+        bottom_layout.addWidget(self.exclusions_group)
+
+        self.splitter = QSplitter()
+        self.splitter.setOrientation(Qt.Orientation.Vertical)
+        self.splitter.addWidget(top_groups)
+        self.splitter.addWidget(bottom_groups)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 1)
+        content_layout.addWidget(self.splitter)
 
         actions = QHBoxLayout()
         actions.addWidget(self.save_button)
+        actions.addWidget(self.recommended_button)
         actions.addWidget(self.run_setup_button)
         actions.addWidget(self.status)
         actions.addStretch(1)
@@ -136,6 +160,7 @@ class SettingsScreen(QWidget):
         self.privacy_combo.currentIndexChanged.connect(self._update_privacy_preview)
         self.show_advanced.toggled.connect(self._toggle_advanced_groups)
         self.run_setup_button.clicked.connect(self.run_setup_requested.emit)
+        self.recommended_button.clicked.connect(self.apply_recommended)
         self._update_privacy_preview()
         self._toggle_advanced_groups(False)
 
@@ -190,6 +215,8 @@ class SettingsScreen(QWidget):
         form.addRow("Max distraction penalty (points)", self.w_distract)
         form.addRow("Max focus-block bonus (points)", self.w_focus)
         form.addRow("Max work/learning bonus (points)", self.w_work)
+        form.addRow("Goal focus time/day", self.goal_focus_minutes)
+        form.addRow("Goal max distracting/day", self.goal_distracting_minutes)
         return group
 
     def _build_exclusions_group(self) -> QWidget:
@@ -254,6 +281,8 @@ class SettingsScreen(QWidget):
         self.w_distract.setValue(float(fw.get("distraction_penalty_max", 20)))
         self.w_focus.setValue(float(fw.get("focus_block_bonus_max", 15)))
         self.w_work.setValue(float(fw.get("work_learning_bonus_max", 15)))
+        self.goal_focus_minutes.setValue(int(s.get("goal_focus_minutes_per_day", 240)))
+        self.goal_distracting_minutes.setValue(int(s.get("goal_max_distracting_minutes", 45)))
 
     def read_settings(self) -> dict:
         selected_days = [day for day, cb in self.workday_checks.items() if cb.isChecked()]
@@ -295,6 +324,8 @@ class SettingsScreen(QWidget):
                 "focus_block_bonus_max": float(self.w_focus.value()),
                 "work_learning_bonus_max": float(self.w_work.value()),
             },
+            "goal_focus_minutes_per_day": int(self.goal_focus_minutes.value()),
+            "goal_max_distracting_minutes": int(self.goal_distracting_minutes.value()),
         }
 
     def _apply_tooltips(self) -> None:
@@ -321,9 +352,22 @@ class SettingsScreen(QWidget):
         self.w_distract.setToolTip("Maximum focus-score penalty contribution from distraction during working hours.")
         self.w_focus.setToolTip("Maximum focus-score bonus from sustained focus blocks.")
         self.w_work.setToolTip("Maximum focus-score bonus from Work/Learning ratio.")
+        self.goal_focus_minutes.setToolTip("Target minutes per day in Focus Work/Other Work (Blue bucket).")
+        self.goal_distracting_minutes.setToolTip("Target maximum minutes per day in Distracting/Personal (Red bucket).")
 
     def _apply_responsive_sizes(self) -> None:
-        for widget in [self.poll_input, self.idle_input, self.away_input, self.w_idle, self.w_switch, self.w_distract, self.w_focus, self.w_work]:
+        for widget in [
+            self.poll_input,
+            self.idle_input,
+            self.away_input,
+            self.w_idle,
+            self.w_switch,
+            self.w_distract,
+            self.w_focus,
+            self.w_work,
+            self.goal_focus_minutes,
+            self.goal_distracting_minutes,
+        ]:
             widget.setMaximumWidth(220)
             widget.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.UpDownArrows)
         for widget in [self.privacy_combo, self.theme_combo, self.range1_start, self.range1_end, self.range2_start, self.range2_end]:
@@ -339,6 +383,19 @@ class SettingsScreen(QWidget):
     def _toggle_advanced_groups(self, show: bool) -> None:
         self.focus_group.setVisible(show)
         self.exclusions_group.setVisible(show)
+
+    def apply_recommended(self) -> None:
+        self.poll_input.setValue(2)
+        self.idle_input.setValue(120)
+        self.away_input.setValue(600)
+        self.privacy_combo.setCurrentIndex(max(0, self.privacy_combo.findData(PrivacyMode.DOMAIN_ONLY.value)))
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData("system")))
+        self.capture_title.setChecked(True)
+        self.capture_sheet.setChecked(False)
+        self.auto_add_rules.setChecked(True)
+        self.goal_focus_minutes.setValue(240)
+        self.goal_distracting_minutes.setValue(45)
+        self.status.setText("Recommended values applied. Save to persist.")
 
 
 def _weight_spin() -> QDoubleSpinBox:

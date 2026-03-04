@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from core.categories import LEGACY_TO_NEW, normalize_category
 from core.models import ActivityContext, IntervalRecord, Rule
 from core.rules import RuleEngine, suggested_default_rules
 from storage.database import Database
@@ -95,10 +96,10 @@ class Repository:
                 top_domains[row["domain"]] += secs
             if row.get("excel_workbook_path"):
                 workbooks[row["excel_workbook_path"]] += secs
-            categories[row["category"]] += secs
+            categories[normalize_category(row["category"])] += secs
             if row["is_remote_desktop"]:
                 rdp_seconds += secs
-            if (row.get("app_name") or "").lower() == "lock screen":
+            if _is_lock_row(row):
                 lock_screen_seconds += secs
 
             sig = (
@@ -148,6 +149,46 @@ class Repository:
         with self.db.connect() as conn:
             rows = conn.execute("SELECT key, value FROM settings").fetchall()
         return {r["key"]: json.loads(r["value"]) for r in rows}
+
+    def get_rule_candidate_queue(self) -> list[dict]:
+        raw = self.get_setting("rule_candidate_queue", default=[])
+        if not isinstance(raw, list):
+            return []
+        out: list[dict] = []
+        seen: set[tuple[str, str, str]] = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            field = str(item.get("field", "")).strip()
+            match_type = str(item.get("match_type", "equals")).strip() or "equals"
+            pattern = str(item.get("pattern", "")).strip()
+            category = normalize_category(str(item.get("category", "Neutral")).strip() or "Neutral")
+            if not field or not pattern:
+                continue
+            key = (field, match_type, pattern.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"field": field, "match_type": match_type, "pattern": pattern, "category": category})
+        return out
+
+    def save_rule_candidate_queue(self, items: list[dict]) -> None:
+        # Persist deduplicated queue so candidates survive restarts and day changes.
+        dedup: list[dict] = []
+        seen: set[tuple[str, str, str]] = set()
+        for item in items:
+            field = str(item.get("field", "")).strip()
+            match_type = str(item.get("match_type", "equals")).strip() or "equals"
+            pattern = str(item.get("pattern", "")).strip()
+            category = normalize_category(str(item.get("category", "Neutral")).strip() or "Neutral")
+            if not field or not pattern:
+                continue
+            key = (field, match_type, pattern.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            dedup.append({"field": field, "match_type": match_type, "pattern": pattern, "category": category})
+        self.save_setting("rule_candidate_queue", dedup)
 
     def upsert_rule(self, rule: Rule) -> int:
         with self.db.connect() as conn:
@@ -214,6 +255,16 @@ class Repository:
             rule.priority = next_priority
             self.upsert_rule(rule)
             next_priority += 1
+
+    def normalize_legacy_categories(self) -> int:
+        with self.db.connect() as conn:
+            updated = 0
+            for old, new in LEGACY_TO_NEW.items():
+                cur = conn.execute("UPDATE intervals SET category=? WHERE category=?", (new, old))
+                updated += int(cur.rowcount or 0)
+                cur2 = conn.execute("UPDATE rules SET category=? WHERE category=?", (new, old))
+                updated += int(cur2.rowcount or 0)
+        return updated
 
     def recategorize_unknown_intervals(self, engine: RuleEngine) -> int:
         return self.recategorize_intervals(engine, only_unknown=True)
@@ -355,3 +406,16 @@ class Repository:
 
 def _top_n(source: defaultdict[str, float], n: int = 10) -> list[dict]:
     return [{"name": k, "seconds": v} for k, v in sorted(source.items(), key=lambda x: x[1], reverse=True)[:n]]
+
+
+def _is_lock_row(row: dict) -> bool:
+    app = (row.get("app_name") or "").strip().lower()
+    process = (row.get("process_name") or "").strip().lower()
+    title = (row.get("window_title") or "").strip().lower()
+    if process == "lockscreen":
+        return True
+    if app in {"lock screen", "locked"}:
+        return True
+    if "lock" in app and "screen" in app:
+        return True
+    return title == "locked"

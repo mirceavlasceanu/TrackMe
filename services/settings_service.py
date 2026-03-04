@@ -36,6 +36,8 @@ DEFAULT_SETTINGS = {
     "theme_mode": "system",
     "start_with_windows": False,
     "auto_add_rule_candidates": True,
+    "goal_focus_minutes_per_day": 240,
+    "goal_max_distracting_minutes": 45,
     "first_run_setup_completed": False,
     "setup_version": 0,
 }
@@ -58,6 +60,8 @@ class SettingsService:
             merged["privacy_mode"] = PrivacyMode.DOMAIN_ONLY.value
         if merged.get("theme_mode") not in {"system", "light", "dark"}:
             merged["theme_mode"] = "system"
+        merged["goal_focus_minutes_per_day"] = max(30, int(merged.get("goal_focus_minutes_per_day", 240)))
+        merged["goal_max_distracting_minutes"] = max(5, int(merged.get("goal_max_distracting_minutes", 45)))
         return merged
 
     def save(self, settings: dict) -> None:

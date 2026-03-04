@@ -71,7 +71,7 @@ class BrowserHistoryImporter:
             category = self._auto_category(domain, engine)
             if key in by_key:
                 rule = by_key[key]
-                if rule.category == "Unknown" and category != "Unknown":
+                if rule.category == "Neutral" and category != "Neutral":
                     rule.category = category
                     self.repo.upsert_rule(rule)
                     rules_updated += 1
@@ -178,31 +178,31 @@ class BrowserHistoryImporter:
             url=f"https://{domain}",
         )
         category, _ = engine.categorize(ctx)
-        if category != "Unknown":
+        if category != "Neutral":
             return category
 
         heuristics = {
-            "whatsapp.com": "Communication",
-            "telegram.org": "Communication",
-            "messenger.com": "Communication",
-            "reddit.com": "Social",
-            "twitter.com": "Social",
-            "x.com": "Social",
-            "tiktok.com": "Entertainment",
-            "primevideo.com": "Entertainment",
-            "udemy.com": "Learning",
-            "coursera.org": "Learning",
-            "pluralsight.com": "Learning",
-            "learn.microsoft.com": "Learning",
-            "docs.microsoft.com": "Learning",
-            "drive.google.com": "Work",
-            "office.com": "Work",
-            "sharepoint.com": "Work",
+            "whatsapp.com": "Other Work",
+            "telegram.org": "Other Work",
+            "messenger.com": "Other Work",
+            "reddit.com": "Distracting",
+            "twitter.com": "Distracting",
+            "x.com": "Distracting",
+            "tiktok.com": "Distracting",
+            "primevideo.com": "Distracting",
+            "udemy.com": "Focus Work",
+            "coursera.org": "Focus Work",
+            "pluralsight.com": "Focus Work",
+            "learn.microsoft.com": "Focus Work",
+            "docs.microsoft.com": "Focus Work",
+            "drive.google.com": "Focus Work",
+            "office.com": "Focus Work",
+            "sharepoint.com": "Focus Work",
         }
         for suffix, mapped in heuristics.items():
             if domain == suffix or domain.endswith("." + suffix):
                 return mapped
-        return "Unknown"
+        return "Neutral"
 
 
 def _normalize_domain_from_url(url: str | None) -> str | None:

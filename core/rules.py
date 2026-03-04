@@ -6,20 +6,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Iterable, Optional
 
+from core.categories import NEW_CATEGORIES, normalize_category
 from core.models import ActivityContext, Rule
 
-BUILTIN_CATEGORIES = [
-    "Work",
-    "Communication",
-    "Learning",
-    "Meetings",
-    "Admin",
-    "Entertainment",
-    "Social",
-    "Utilities",
-    "Remote Desktop",
-    "Unknown",
-]
+BUILTIN_CATEGORIES = list(NEW_CATEGORIES)
 
 
 class RuleEngine:
@@ -37,13 +27,13 @@ class RuleEngine:
             if candidate is None:
                 continue
             if self._match(rule.match_type, candidate, rule.pattern):
-                return rule.category, f"rule:{rule.id if rule.id is not None else 'custom'}"
+                return normalize_category(rule.category), f"rule:{rule.id if rule.id is not None else 'custom'}"
         if ctx.is_remote_desktop:
-            return "Remote Desktop", "builtin:rdp"
+            return "Other Work", "builtin:rdp"
         builtin_category = self._categorize_builtin(ctx)
         if builtin_category is not None:
             return builtin_category
-        return "Unknown", "default"
+        return "Neutral", "default"
 
     def test_rule(self, rule: Rule, ctx: ActivityContext) -> bool:
         candidate = self._resolve_field(rule.field, ctx)
@@ -135,7 +125,7 @@ def import_rules_csv(path: Path) -> list[Rule]:
                     field=(row.get("field") or "").strip(),
                     match_type=(row.get("match_type") or "contains").strip(),
                     pattern=(row.get("pattern") or "").strip(),
-                    category=(row.get("category") or "Unknown").strip(),
+                    category=normalize_category((row.get("category") or "Neutral").strip()),
                 )
             )
     return out
@@ -178,71 +168,71 @@ def export_rules_any(path: Path, rules: Iterable[Rule]) -> None:
 def suggested_default_rules() -> list[Rule]:
     # User-editable starter rules.
     return [
-        Rule(id=None, enabled=True, priority=0, field="process", pattern="teams", category="Meetings", match_type="contains"),
-        Rule(id=None, enabled=True, priority=1, field="process", pattern="zoom", category="Meetings", match_type="contains"),
-        Rule(id=None, enabled=True, priority=2, field="process", pattern="outlook.exe", category="Communication", match_type="equals"),
-        Rule(id=None, enabled=True, priority=3, field="domain", pattern="slack.com", category="Communication"),
-        Rule(id=None, enabled=True, priority=4, field="process", pattern="slack", category="Communication", match_type="contains"),
-        Rule(id=None, enabled=True, priority=5, field="process", pattern="notepad.exe", category="Utilities", match_type="equals"),
-        Rule(id=None, enabled=True, priority=6, field="process", pattern="snippingtool.exe", category="Utilities", match_type="equals"),
-        Rule(id=None, enabled=True, priority=7, field="domain", pattern="web.whatsapp.com", category="Communication"),
-        Rule(id=None, enabled=True, priority=8, field="domain", pattern="discord.com", category="Communication"),
-        Rule(id=None, enabled=True, priority=9, field="domain", pattern="mail.google.com", category="Communication"),
-        Rule(id=None, enabled=True, priority=10, field="domain", pattern="github.com", category="Work"),
-        Rule(id=None, enabled=True, priority=11, field="domain", pattern="jira", category="Work"),
-        Rule(id=None, enabled=True, priority=12, field="domain", pattern="atlassian.net", category="Work"),
-        Rule(id=None, enabled=True, priority=13, field="domain", pattern="notion.so", category="Work"),
-        Rule(id=None, enabled=True, priority=14, field="domain", pattern="figma.com", category="Work"),
-        Rule(id=None, enabled=True, priority=15, field="domain", pattern="docs.python.org", category="Learning"),
-        Rule(id=None, enabled=True, priority=16, field="domain", pattern="stackoverflow.com", category="Learning"),
-        Rule(id=None, enabled=True, priority=17, field="domain", pattern="youtube.com", category="Entertainment"),
-        Rule(id=None, enabled=True, priority=18, field="domain", pattern="netflix.com", category="Entertainment"),
-        Rule(id=None, enabled=True, priority=19, field="domain", pattern="spotify.com", category="Entertainment"),
-        Rule(id=None, enabled=True, priority=20, field="domain", pattern="x.com", category="Social"),
-        Rule(id=None, enabled=True, priority=21, field="domain", pattern="facebook.com", category="Social"),
-        Rule(id=None, enabled=True, priority=22, field="domain", pattern="instagram.com", category="Social"),
-        Rule(id=None, enabled=True, priority=23, field="domain", pattern="linkedin.com", category="Social"),
+        Rule(id=None, enabled=True, priority=0, field="process", pattern="teams", category="Other Work", match_type="contains"),
+        Rule(id=None, enabled=True, priority=1, field="process", pattern="zoom", category="Other Work", match_type="contains"),
+        Rule(id=None, enabled=True, priority=2, field="process", pattern="outlook.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=3, field="domain", pattern="slack.com", category="Other Work"),
+        Rule(id=None, enabled=True, priority=4, field="process", pattern="slack", category="Other Work", match_type="contains"),
+        Rule(id=None, enabled=True, priority=5, field="process", pattern="notepad.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=6, field="process", pattern="snippingtool.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=7, field="domain", pattern="web.whatsapp.com", category="Other Work"),
+        Rule(id=None, enabled=True, priority=8, field="domain", pattern="discord.com", category="Other Work"),
+        Rule(id=None, enabled=True, priority=9, field="domain", pattern="mail.google.com", category="Other Work"),
+        Rule(id=None, enabled=True, priority=10, field="domain", pattern="github.com", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=11, field="domain", pattern="jira", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=12, field="domain", pattern="atlassian.net", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=13, field="domain", pattern="notion.so", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=14, field="domain", pattern="figma.com", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=15, field="domain", pattern="docs.python.org", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=16, field="domain", pattern="stackoverflow.com", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=17, field="domain", pattern="youtube.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=18, field="domain", pattern="netflix.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=19, field="domain", pattern="spotify.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=20, field="domain", pattern="x.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=21, field="domain", pattern="facebook.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=22, field="domain", pattern="instagram.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=23, field="domain", pattern="linkedin.com", category="Distracting"),
     ]
 
 
 def _builtin_heuristic_rules() -> list[Rule]:
     # Deterministic fallback when user rules do not match.
     return [
-        Rule(id=None, enabled=True, priority=0, field="process", pattern="python", category="Work", match_type="contains"),
-        Rule(id=None, enabled=True, priority=1, field="process", pattern="code.exe", category="Work", match_type="equals"),
-        Rule(id=None, enabled=True, priority=2, field="process", pattern="pycharm64.exe", category="Work", match_type="equals"),
-        Rule(id=None, enabled=True, priority=3, field="process", pattern="devenv.exe", category="Work", match_type="equals"),
-        Rule(id=None, enabled=True, priority=4, field="process", pattern="excel.exe", category="Work", match_type="equals"),
-        Rule(id=None, enabled=True, priority=5, field="process", pattern="winword.exe", category="Work", match_type="equals"),
-        Rule(id=None, enabled=True, priority=6, field="process", pattern="outlook", category="Communication", match_type="contains"),
-        Rule(id=None, enabled=True, priority=7, field="process", pattern="slack", category="Communication", match_type="contains"),
-        Rule(id=None, enabled=True, priority=8, field="process", pattern="teams", category="Meetings", match_type="contains"),
-        Rule(id=None, enabled=True, priority=9, field="app", pattern="teams", category="Meetings", match_type="contains"),
-        Rule(id=None, enabled=True, priority=10, field="process", pattern="notepad.exe", category="Utilities", match_type="equals"),
-        Rule(id=None, enabled=True, priority=11, field="process", pattern="snippingtool.exe", category="Utilities", match_type="equals"),
-        Rule(id=None, enabled=True, priority=12, field="domain", pattern="meet.google.com", category="Meetings"),
-        Rule(id=None, enabled=True, priority=13, field="domain", pattern="zoom.us", category="Meetings"),
-        Rule(id=None, enabled=True, priority=14, field="domain", pattern="web.whatsapp.com", category="Communication"),
-        Rule(id=None, enabled=True, priority=15, field="domain", pattern="slack.com", category="Communication"),
-        Rule(id=None, enabled=True, priority=16, field="domain", pattern="discord.com", category="Communication"),
-        Rule(id=None, enabled=True, priority=17, field="domain", pattern="chat.openai.com", category="Learning"),
-        Rule(id=None, enabled=True, priority=18, field="domain", pattern="wikipedia.org", category="Learning"),
-        Rule(id=None, enabled=True, priority=19, field="domain", pattern="stackoverflow.com", category="Learning"),
-        Rule(id=None, enabled=True, priority=20, field="domain", pattern="youtube.com", category="Entertainment"),
-        Rule(id=None, enabled=True, priority=21, field="domain", pattern="netflix.com", category="Entertainment"),
-        Rule(id=None, enabled=True, priority=22, field="domain", pattern="spotify.com", category="Entertainment"),
-        Rule(id=None, enabled=True, priority=23, field="domain", pattern="x.com", category="Social"),
-        Rule(id=None, enabled=True, priority=24, field="domain", pattern="facebook.com", category="Social"),
-        Rule(id=None, enabled=True, priority=25, field="domain", pattern="instagram.com", category="Social"),
-        Rule(id=None, enabled=True, priority=26, field="domain", pattern="linkedin.com", category="Social"),
-        Rule(id=None, enabled=True, priority=27, field="domain", pattern="github.com", category="Work"),
-        Rule(id=None, enabled=True, priority=28, field="domain", pattern="atlassian.net", category="Work"),
-        Rule(id=None, enabled=True, priority=29, field="domain", pattern="notion.so", category="Work"),
-        Rule(id=None, enabled=True, priority=30, field="domain", pattern="figma.com", category="Work"),
-        Rule(id=None, enabled=True, priority=31, field="process", pattern="chrome.exe", category="Utilities", match_type="equals"),
-        Rule(id=None, enabled=True, priority=32, field="process", pattern="msedge.exe", category="Utilities", match_type="equals"),
-        Rule(id=None, enabled=True, priority=33, field="process", pattern="explorer.exe", category="Utilities", match_type="equals"),
-        Rule(id=None, enabled=True, priority=34, field="process", pattern="taskmgr.exe", category="Utilities", match_type="equals"),
-        Rule(id=None, enabled=True, priority=35, field="process", pattern="cmd.exe", category="Admin", match_type="equals"),
-        Rule(id=None, enabled=True, priority=36, field="process", pattern="powershell.exe", category="Admin", match_type="equals"),
+        Rule(id=None, enabled=True, priority=0, field="process", pattern="python", category="Focus Work", match_type="contains"),
+        Rule(id=None, enabled=True, priority=1, field="process", pattern="code.exe", category="Focus Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=2, field="process", pattern="pycharm64.exe", category="Focus Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=3, field="process", pattern="devenv.exe", category="Focus Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=4, field="process", pattern="excel.exe", category="Focus Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=5, field="process", pattern="winword.exe", category="Focus Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=6, field="process", pattern="outlook", category="Other Work", match_type="contains"),
+        Rule(id=None, enabled=True, priority=7, field="process", pattern="slack", category="Other Work", match_type="contains"),
+        Rule(id=None, enabled=True, priority=8, field="process", pattern="teams", category="Other Work", match_type="contains"),
+        Rule(id=None, enabled=True, priority=9, field="app", pattern="teams", category="Other Work", match_type="contains"),
+        Rule(id=None, enabled=True, priority=10, field="process", pattern="notepad.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=11, field="process", pattern="snippingtool.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=12, field="domain", pattern="meet.google.com", category="Other Work"),
+        Rule(id=None, enabled=True, priority=13, field="domain", pattern="zoom.us", category="Other Work"),
+        Rule(id=None, enabled=True, priority=14, field="domain", pattern="web.whatsapp.com", category="Other Work"),
+        Rule(id=None, enabled=True, priority=15, field="domain", pattern="slack.com", category="Other Work"),
+        Rule(id=None, enabled=True, priority=16, field="domain", pattern="discord.com", category="Other Work"),
+        Rule(id=None, enabled=True, priority=17, field="domain", pattern="chat.openai.com", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=18, field="domain", pattern="wikipedia.org", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=19, field="domain", pattern="stackoverflow.com", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=20, field="domain", pattern="youtube.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=21, field="domain", pattern="netflix.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=22, field="domain", pattern="spotify.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=23, field="domain", pattern="x.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=24, field="domain", pattern="facebook.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=25, field="domain", pattern="instagram.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=26, field="domain", pattern="linkedin.com", category="Distracting"),
+        Rule(id=None, enabled=True, priority=27, field="domain", pattern="github.com", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=28, field="domain", pattern="atlassian.net", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=29, field="domain", pattern="notion.so", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=30, field="domain", pattern="figma.com", category="Focus Work"),
+        Rule(id=None, enabled=True, priority=31, field="process", pattern="chrome.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=32, field="process", pattern="msedge.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=33, field="process", pattern="explorer.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=34, field="process", pattern="taskmgr.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=35, field="process", pattern="cmd.exe", category="Other Work", match_type="equals"),
+        Rule(id=None, enabled=True, priority=36, field="process", pattern="powershell.exe", category="Other Work", match_type="equals"),
     ]

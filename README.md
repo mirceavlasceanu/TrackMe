@@ -2,7 +2,7 @@
 
 Local-only Windows desktop time tracking app with SQLite storage and PySide6 UI.
 
-Version: `2.0.0`
+Version: `3.5.0`
 
 ## Run
 

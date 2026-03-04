@@ -6,8 +6,8 @@ from core.rules import RuleEngine
 
 def test_first_match_wins():
     rules = [
-        Rule(id=1, enabled=True, priority=1, field="domain", pattern="youtube.com", category="Entertainment"),
-        Rule(id=2, enabled=True, priority=2, field="domain", pattern="youtube.com", category="Learning"),
+        Rule(id=1, enabled=True, priority=1, field="domain", pattern="youtube.com", category="Distracting"),
+        Rule(id=2, enabled=True, priority=2, field="domain", pattern="youtube.com", category="Focus Work"),
     ]
     engine = RuleEngine(rules)
 
@@ -18,7 +18,7 @@ def test_first_match_wins():
         domain="youtube.com",
     )
     category, source = engine.categorize(ctx)
-    assert category == "Entertainment"
+    assert category == "Distracting"
     assert source == "rule:1"
 
 
@@ -31,5 +31,5 @@ def test_builtin_fallback_category_when_no_user_rule():
         domain=None,
     )
     category, source = engine.categorize(ctx)
-    assert category == "Meetings"
+    assert category == "Other Work"
     assert source.startswith("builtin:auto:")
